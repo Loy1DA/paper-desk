@@ -124,7 +124,7 @@ const coin = (id, name, symbol, price, chg) => ({
   check('screener renders live rows', getEl('screener-body').innerHTML.includes('Surge Token'));
   check('account starts at $10,000 cash', run('state.cash') === 10_000);
 
-  // ---- open #1: chasing-green flag + size hint + decision log enforced ----
+  // ---- open #1: chasing-green flag + size hint + decision log entry ----
   run("openTradeModal('surge-token')");
   check('chasing-green flag shown before confirming', getEl('flag-banner').innerHTML.includes('Chasing green'));
   getEl('f-size').value = '2500';
@@ -313,6 +313,160 @@ const coin = (id, name, symbol, price, chg) => ({
   const pv2 = run("positionValue(state.positions.find(p => p.coinId === 'surge-token'))");
   check('filtered-out position still reprices from full markets (P&L +$300)', pv2.now === 130 && pv2.pnl === 300);
   typeSearch('');
+
+  // ---- optional reason: chips + trade mix (fresh account) ----
+  const t2 = buildContext();
+  const g2 = t2.getEl, run2 = t2.run;
+  t2.setPayload({
+    stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(),
+    markets: [coin('alpha', 'Alpha', 'alp', 100, 0), coin('beta', 'Beta', 'bet', 50, 0)],
+  });
+  t2.getTimer().fn();
+  await tick();
+  check('trade mix hidden while there are no opens', g2('log-mix').textContent === '');
+  check('pattern line hidden while there are no closes', g2('log-patterns').textContent === '');
+
+  const submit2 = () => g2('trade-form')._handlers.submit({ preventDefault() {} });
+  const lastEntry2 = () => run2('state.log[state.log.length - 1]');
+
+  // (a) no reason, no exit plan, no chip → the trade goes through, logged empty
+  run2("openTradeModal('alpha')");
+  g2('f-size').value = '1000';
+  g2('f-reason').value = '';
+  g2('f-exit').value = '';
+  submit2();
+  check('trade with no reason and no exit plan goes through', run2('state.positions.length') === 1);
+  check('no-reason entry stores empty strings', lastEntry2().reason === '' && lastEntry2().exitPlan === '');
+  check('empty reason renders gracefully in the log', g2('log-list').innerHTML.includes('Reason:</strong> —'));
+
+  // chip toggle: tapping the selected chip again deselects it
+  run2("openTradeModal('beta')");
+  g2('chip-plan')._handlers.click();
+  check('chip click selects it', g2('chip-plan').classList.contains('chip-on'));
+  g2('chip-plan')._handlers.click();
+  check('clicking the selected chip again deselects it', !g2('chip-plan').classList.contains('chip-on'));
+  g2('trade-cancel')._handlers.click();
+
+  // (b) a selected chip becomes the stored reason
+  run2("openTradeModal('beta')");
+  g2('chip-gut')._handlers.click();
+  g2('f-size').value = '500';
+  g2('f-reason').value = '';
+  g2('f-exit').value = '';
+  submit2();
+  check('selected chip stored as the reason', lastEntry2().reason === 'Gut feeling');
+
+  // (c) typed text overrides the chip
+  run2("openTradeModal('alpha')");
+  g2('chip-news')._handlers.click();
+  g2('f-size').value = '400';
+  g2('f-reason').value = 'Typed thesis wins.';
+  g2('f-exit').value = '';
+  submit2();
+  check('typed reason overrides the chip', lastEntry2().reason === 'Typed thesis wins.');
+
+  // one plan-chip open completes the mix
+  run2("openTradeModal('beta')");
+  g2('chip-plan')._handlers.click();
+  g2('f-size').value = '300';
+  g2('f-reason').value = '';
+  g2('f-exit').value = '';
+  submit2();
+  check('chip selection resets when the modal reopens', run2("openTradeModal('alpha')") === undefined && !g2('chip-plan').classList.contains('chip-on'));
+  g2('trade-cancel')._handlers.click();
+
+  // (f) trade mix counts buckets (plan / gut feeling / written / unlabelled)
+  check('trade mix counts buckets correctly',
+    g2('log-mix').textContent === 'Trade mix: 1 plan · 1 gut feeling · 1 written · 1 unlabelled');
+
+  // ---- size escalation after a loss (fresh account) ----
+  const t3 = buildContext();
+  const g3 = t3.getEl, run3 = t3.run;
+  let gammaPrice = 100;
+  const gammaPayload = () => ({
+    stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(),
+    markets: [coin('gamma', 'Gamma', 'gam', gammaPrice, 0)],
+  });
+  t3.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => gammaPayload() }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); // let the boot load settle before reloading with the new fetch
+  await run3('loadMarkets()');
+  const submit3 = () => g3('trade-form')._handlers.submit({ preventDefault() {} });
+  const openGamma = (size) => {
+    run3("openTradeModal('gamma')");
+    g3('f-size').value = String(size);
+    g3('f-reason').value = '';
+    g3('f-exit').value = '';
+    submit3();
+  };
+  const closeGamma = () => {
+    const id = run3('state.positions[0].id');
+    run3(`closePosition('${id}')`);
+    submit3();
+  };
+  const lastFlags3 = () => run3("state.log[state.log.length - 1].flags.join(' ')");
+
+  openGamma(1000);              // 10 GAM @ 100
+  gammaPrice = 50;
+  await run3('loadMarkets()');
+  closeGamma();                 // losing close, entry size 1000
+  check('last close recorded with entry size', run3('state.lastClose.pnl') === -500 && run3('state.lastClose.sizeUsd') === 1000);
+  openGamma(2000);              // bigger, within 30 min of the red close
+  check('sizing-up flag fires on a bigger re-open after a loss', lastFlags3().includes('Sizing up after a loss'));
+
+  gammaPrice = 25;
+  await run3('loadMarkets()');
+  closeGamma();                 // losing close, entry size 2000
+  openGamma(500);               // smaller this time
+  check('no sizing-up flag when the new trade is smaller', !lastFlags3().includes('Sizing up after a loss'));
+
+  gammaPrice = 100;
+  await run3('loadMarkets()');
+  closeGamma();                 // winning close (entry size 500)
+  check('winning close recorded as last close', run3('state.lastClose.pnl') > 0);
+  openGamma(2000);              // bigger, but the last close was a win
+  check('no sizing-up flag after a winning close', !lastFlags3().includes('Sizing up after a loss'));
+
+  // ---- disposition effect pattern (fresh account) ----
+  const t4 = buildContext();
+  const g4 = t4.getEl, run4 = t4.run;
+  let deltaPrice = 100;
+  t4.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coin('delta', 'Delta', 'del', deltaPrice, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); // let the boot load settle before reloading with the new fetch
+  await run4('loadMarkets()');
+  const submit4 = () => g4('trade-form')._handlers.submit({ preventDefault() {} });
+  // Open at the current price, backdate the position's openedAt, move the
+  // price, and close — producing a close with a controlled holdMs and P&L sign.
+  const roundTrip4 = async (holdMin, exitPrice) => {
+    run4("openTradeModal('delta')");
+    g4('f-size').value = '1000';
+    g4('f-reason').value = '';
+    g4('f-exit').value = '';
+    submit4();
+    run4(`state.positions[state.positions.length - 1].openedAt = Date.now() - ${holdMin * 60000}`);
+    deltaPrice = exitPrice;
+    await run4('loadMarkets()');
+    const id = run4('state.positions[0].id');
+    run4(`closePosition('${id}')`);
+    submit4();
+    deltaPrice = 100;
+    await run4('loadMarkets()');
+  };
+
+  await roundTrip4(10, 110);   // winner, held ~10 min
+  await roundTrip4(20, 110);   // winner, held ~20 min
+  check('close entries carry holdMs', run4("state.log.filter(e => e.type === 'close').every(e => typeof e.holdMs === 'number')"));
+  check('pattern hidden with winners only', g4('log-patterns').textContent === '');
+  await roundTrip4(300, 90);   // loser, held ~5 h
+  check('pattern hidden with only 1 losing close', g4('log-patterns').textContent === '');
+  await roundTrip4(360, 90);   // loser, held ~6 h
+  check('disposition pattern appears (2 fast winners, 2 slow losers)',
+    g4('log-patterns').textContent.includes('Pattern noticed') && g4('log-patterns').textContent.includes('disposition effect'));
+  check('pattern line quotes both average holds',
+    g4('log-patterns').textContent.includes('average win held 15 min') && g4('log-patterns').textContent.includes('average loss held 5.5 h'));
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
