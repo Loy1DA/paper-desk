@@ -17,7 +17,7 @@ plain descriptive sentence, and a freshness label. It describes attention,
 never direction: no buy calls, no predictions. See
 [What's Cooking — how freshness is decided](#whats-cooking--how-freshness-is-decided).
 
-- **Live demo:** [TODO: add deployed demo URL]
+- **Live demo:** https://paper-desk-tc1w.onrender.com/
 - **Demo video (≤3 min):** [TODO: add YouTube / Loom / X link]
 
 ![TODO: screenshot 1 — screener](docs/screenshot-screener.png)
