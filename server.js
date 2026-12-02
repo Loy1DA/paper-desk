@@ -46,18 +46,15 @@ const STUB_MARKETS = [
 // ---------- CoinGecko fetch with a short in-memory cache ----------
 let cache = { at: 0, key: '', payload: null };
 const CACHE_MS = 60_000; // respect public rate limits
+const CG_PAGE_SIZE = 100; // CoinGecko's /coins/markets per-page maximum
+const MAX_MARKETS = 250;  // widest universe /api/markets will serve
 
-async function fetchMarkets({ category, perPage }) {
-  const cacheKey = `${category}|${perPage}`;
-  if (cache.payload && cache.key === cacheKey && Date.now() - cache.at < CACHE_MS) {
-    return { ...cache.payload, cached: true };
-  }
-
+async function fetchMarketsPage({ category, page, pageSize }) {
   const params = new URLSearchParams({
     vs_currency: 'usd',
     order: 'market_cap_desc',
-    per_page: String(perPage),
-    page: '1',
+    per_page: String(pageSize),
+    page: String(page),
     sparkline: 'false',
     price_change_percentage: '24h',
   });
@@ -72,12 +69,45 @@ async function fetchMarkets({ category, perPage }) {
   if (!res.ok) throw new Error(`CoinGecko responded ${res.status}`);
   const data = await res.json();
   if (!Array.isArray(data)) throw new Error('Unexpected CoinGecko payload');
+  return data;
+}
+
+async function fetchMarkets({ category, perPage }) {
+  const cacheKey = `${category}|${perPage}`;
+  if (cache.payload && cache.key === cacheKey && Date.now() - cache.at < CACHE_MS) {
+    return { ...cache.payload, cached: true };
+  }
+
+  // CoinGecko returns at most 100 rows per page, so a wider universe is
+  // fetched as parallel pages and merged. Every page comes back in
+  // market-cap order, so concatenating the pages in order preserves the
+  // global order.
+  const pageCount = Math.ceil(perPage / CG_PAGE_SIZE);
+  const pages = await Promise.all(
+    Array.from({ length: pageCount }, (_, i) =>
+      fetchMarketsPage({
+        category,
+        page: i + 1,
+        pageSize: Math.min(CG_PAGE_SIZE, perPage - i * CG_PAGE_SIZE),
+      }).then((rows) => ({ ok: true, rows }), (err) => ({ ok: false, err })),
+    ),
+  );
+  // Page 1 is the spine: if it failed, the whole request failed and the
+  // route degrades to stub data exactly as before. A later page failing
+  // just truncates the universe at the rows already gathered.
+  if (!pages[0].ok) throw pages[0].err;
+  const merged = [];
+  for (const p of pages) {
+    if (!p.ok) break;
+    merged.push(...p.rows);
+    if (p.rows.length < CG_PAGE_SIZE) break; // upstream ran out of rows
+  }
 
   const payload = {
     stubbed: false,
     source: API_KEY ? `CoinGecko API (${API_PLAN} key)` : 'CoinGecko API (keyless public)',
     fetchedAt: new Date().toISOString(),
-    markets: data,
+    markets: merged.slice(0, perPage),
   };
   cache = { at: Date.now(), key: cacheKey, payload };
   return payload;
@@ -304,7 +334,7 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/markets') {
     const category = url.searchParams.get('category') || '';
-    const perPage = Math.min(Math.max(parseInt(url.searchParams.get('per_page') || '50', 10) || 50, 1), 100);
+    const perPage = Math.min(Math.max(parseInt(url.searchParams.get('per_page') || '50', 10) || 50, 1), MAX_MARKETS);
     try {
       const payload = await fetchMarkets({ category, perPage });
       res.writeHead(200, { 'content-type': 'application/json' });
