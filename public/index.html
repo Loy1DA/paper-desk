@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper Desk — Paper-Trading Screener + Decision Log</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Paper Desk</h1>
+    <p class="tagline">A paper-trading screener + decision log.
+    Every trade needs a reason — written <em>before</em> you trade.</p>
+  </div>
+  <div class="wallet-box">
+    <button id="wallet-btn" class="btn btn-wallet">Connect Solana Wallet</button>
+    <p id="wallet-status" class="wallet-status">Not connected</p>
+  </div>
+</header>
+
+<div id="stub-banner" class="banner hidden">
+  ⚠ <span id="stub-banner-text">Showing <strong>stub data</strong> — the CoinGecko API was unreachable, so prices are placeholders.</span>
+</div>
+<div id="flag-banner" class="banner banner-flag hidden"></div>
+
+<main>
+  <section class="card account-card">
+    <div class="stat"><span class="label">Paper cash</span><strong id="stat-cash">—</strong></div>
+    <div class="stat"><span class="label">Equity (cash + positions)</span><strong id="stat-equity">—</strong></div>
+    <div class="stat"><span class="label">Realized P&amp;L</span><strong id="stat-realized">—</strong></div>
+    <div class="stat"><span class="label">Habit flags</span><strong id="stat-flags">0</strong></div>
+    <button id="reset-btn" class="btn btn-ghost">Reset paper account</button>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>What's Cooking</h2>
+      <span class="muted small">what people are searching for — not what to buy</span>
+    </div>
+    <p id="cooking-source" class="source-line">Checking the kitchen…</p>
+    <div id="cooking-list" class="cooking-list">
+      <p class="muted">Loading…</p>
+    </div>
+    <p class="attribution">Trending data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a>. Descriptions only — a trending search is attention, not a recommendation.</p>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Screener</h2>
+      <div class="controls">
+        <label class="toggle">
+          <input type="checkbox" id="solana-toggle">
+          Solana ecosystem only
+        </label>
+        <button id="refresh-btn" class="btn btn-ghost">Refresh prices</button>
+        <span class="muted small">auto-refreshes every 60s</span>
+      </div>
+    </div>
+    <p id="data-source" class="source-line">Loading market data…</p>
+    <div class="table-wrap">
+      <table id="screener-table">
+        <thead>
+          <tr><th>#</th><th>Token</th><th>Price</th><th>24h %</th><th>24h Volume</th><th>Market Cap</th><th></th></tr>
+        </thead>
+        <tbody id="screener-body">
+          <tr><td colspan="7" class="muted">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="attribution">Market data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a>.</p>
+  </section>
+
+  <section class="card">
+    <h2>Open paper positions</h2>
+    <div class="table-wrap">
+      <table id="positions-table">
+        <thead>
+          <tr><th>Token</th><th>Size</th><th>Entry</th><th>Now</th><th>Unrealized P&amp;L</th><th></th></tr>
+        </thead>
+        <tbody id="positions-body">
+          <tr><td colspan="6" class="muted">No open positions. Pick a token above and paper-trade it — with a reason.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Decision log</h2>
+      <div class="controls">
+        <button id="export-json-btn" class="btn btn-ghost btn-small">Export log (JSON)</button>
+        <button id="export-csv-btn" class="btn btn-ghost btn-small">Export log (CSV)</button>
+      </div>
+    </div>
+    <p class="muted">Every paper trade is written here with its reasoning — and flagged when it looks like
+    revenge trading or a FOMO re-entry. The log is the coach. Export it to review your habits.</p>
+    <div id="log-list" class="log-list">
+      <p class="muted">No trades yet.</p>
+    </div>
+  </section>
+</main>
+
+<!-- Trade modal: decision-log entry is REQUIRED before any trade executes -->
+<div id="trade-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <h3 id="trade-title">Paper trade</h3>
+    <form id="trade-form">
+      <input type="hidden" id="f-coin-id">
+      <input type="hidden" id="f-side">
+      <label>Token
+        <input id="f-coin-label" type="text" disabled>
+      </label>
+      <label id="f-size-wrap">Planned size (USD) *
+        <input id="f-size" type="number" min="1" step="any" required placeholder="e.g. 500">
+      </label>
+      <p id="f-size-hint" class="muted small"></p>
+      <label>Reason for entry *
+        <textarea id="f-reason" required rows="2" placeholder="Why this trade, why now? (required)"></textarea>
+      </label>
+      <label>Exit plan *
+        <textarea id="f-exit" required rows="2" placeholder="Where do you take profit / cut the loss? (required)"></textarea>
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="trade-cancel" class="btn btn-ghost">Cancel</button>
+        <button type="submit" id="trade-submit" class="btn btn-primary">Confirm paper trade</button>
+      </div>
+      <p class="muted small">No real funds. Prices come from the CoinGecko API at the moment you confirm.</p>
+    </form>
+  </div>
+</div>
+
+<footer>
+  <p>Built for the <strong>Long Tail</strong> hackathon (CoinGecko API × Superteam, Solana) — Trading &amp; Financial Markets track.</p>
+  <p>Paper trading only — not financial advice. Data: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a>.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
