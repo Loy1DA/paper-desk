@@ -80,7 +80,7 @@ async function loadMarkets() {
   if (marketsLoading) return; // a refresh (manual or timer) is already in flight
   marketsLoading = true;
   const solanaOnly = document.getElementById('solana-toggle').checked;
-  const q = solanaOnly ? '?category=solana-ecosystem&per_page=50' : '?per_page=50';
+  const q = solanaOnly ? '?category=solana-ecosystem&per_page=250' : '?per_page=250';
   const src = document.getElementById('data-source');
   src.textContent = 'Loading market data…';
   try {
@@ -165,15 +165,46 @@ async function loadCooking() {
 }
 
 // ---------------- rendering ----------------
+// Screener search: a client-side filter over the already-loaded markets
+// array (no extra fetches). Filtering affects ONLY the rendered table —
+// `markets` itself is never narrowed, so open positions keep repricing
+// against the full universe, including tokens currently filtered out.
+function searchQuery() {
+  const el = document.getElementById('token-search');
+  return el ? el.value.trim().toLowerCase() : '';
+}
+
+function visibleMarkets() {
+  const q = searchQuery();
+  if (!q) return markets;
+  return markets.filter((c) =>
+    (c.name || '').toLowerCase().includes(q) ||
+    (c.symbol || '').toLowerCase().includes(q));
+}
+
+function renderSearchCount(visibleCount) {
+  const el = document.getElementById('search-count');
+  if (!el) return;
+  el.textContent = markets.length && searchQuery()
+    ? `${visibleCount} of ${markets.length} tokens`
+    : '';
+}
+
 function renderScreener() {
   const body = document.getElementById('screener-body');
+  const visible = visibleMarkets();
+  renderSearchCount(visible.length);
   if (!markets.length) {
     body.innerHTML = marketsError
       ? '<tr><td colspan="7" class="muted">Market data failed to load. Check your connection and hit <strong>Refresh prices</strong> above.</td></tr>'
       : '<tr><td colspan="7" class="muted">No tokens returned for this filter right now. Try the other view or Refresh prices.</td></tr>';
     return;
   }
-  body.innerHTML = markets.map((c) => `
+  if (!visible.length) {
+    body.innerHTML = '<tr><td colspan="7" class="muted">No tokens match your search. Clear the search to see the full list.</td></tr>';
+    return;
+  }
+  body.innerHTML = visible.map((c) => `
     <tr>
       <td>${c.market_cap_rank ?? '—'}</td>
       <td><strong>${esc(c.name)}</strong> <span class="muted">${esc((c.symbol || '').toUpperCase())}</span></td>
@@ -406,6 +437,7 @@ document.getElementById('trade-cancel').addEventListener('click', () => {
   modal.classList.add('hidden'); showFlagBanner([]);
 });
 document.getElementById('refresh-btn').addEventListener('click', loadMarkets);
+document.getElementById('token-search').addEventListener('input', renderScreener);
 document.getElementById('solana-toggle').addEventListener('change', loadMarkets);
 document.getElementById('reset-btn').addEventListener('click', () => {
   if (!confirm('Reset the paper account and clear the decision log?')) return;
