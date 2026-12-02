@@ -49,6 +49,7 @@
     <div class="section-head">
       <h2>Screener</h2>
       <div class="controls">
+        <input type="search" id="token-search" class="search-input" placeholder="Search the top 250…" aria-label="Search tokens by name or symbol">
         <label class="toggle">
           <input type="checkbox" id="solana-toggle">
           Solana ecosystem only
@@ -58,6 +59,7 @@
       </div>
     </div>
     <p id="data-source" class="source-line">Loading market data…</p>
+    <p id="search-count" class="muted small"></p>
     <div class="table-wrap">
       <table id="screener-table">
         <thead>
