@@ -1,6 +1,8 @@
 'use strict';
 /* Paper Desk — front end.
- * Paper trading + mandatory decision log. State lives in localStorage.
+ * Paper trading + decision log. Habits are measured from behavior —
+ * timing, sizing, exits — not from testimony: the reason is optional.
+ * State lives in localStorage.
  * Market data comes from our own /api/markets proxy (CoinGecko server-side).
  */
 
@@ -13,7 +15,9 @@ const defaultState = () => ({
   realized: 0,
   positions: [],   // {id, coinId, symbol, name, qty, entryPrice, openedAt, reason, exitPlan, flags:[]}
   log: [],         // {ts, type:'open'|'close', symbol, name, sizeUsd, price, reason, exitPlan, pnl, flags:[]}
+                   // close entries also carry holdMs (close time - openedAt)
   lastCloseByCoin: {}, // coinId -> {ts, pnl} for revenge-trade detection
+  lastClose: null,     // {ts, pnl, sizeUsd} of the most recent close overall (entry size)
   lastTradeAt: 0,
 });
 
@@ -48,12 +52,19 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const REVENGE_WINDOW_MS = 30 * 60 * 1000;  // re-enter same coin <30 min after a losing close
 const FOMO_WINDOW_MS = 10 * 60 * 1000;     // any new trade <10 min after the previous one
 const FOMO_SURGE_PCT = 8;                  // buying a coin already up >8% in 24h
+const ESCALATION_WINDOW_MS = 30 * 60 * 1000; // sizing up <30 min after a losing close
 
-function computeOpenFlags(coin, now) {
+// sizeUsd is optional: the pre-trade banner can only judge size once the
+// trader has typed one; the submit path always passes it.
+function computeOpenFlags(coin, now, sizeUsd) {
   const flags = [];
   const lastClose = state.lastCloseByCoin[coin.id];
   if (lastClose && lastClose.pnl < 0 && now - lastClose.ts < REVENGE_WINDOW_MS) {
     flags.push('⚑ Possible revenge trade — you closed this token at a loss less than 30 minutes ago.');
+  }
+  const lc = state.lastClose;
+  if (sizeUsd > 0 && lc && lc.pnl < 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
+    flags.push('⚑ Sizing up after a loss — this trade is bigger than the one you just closed in the red. Doubling down, or a new plan?');
   }
   if (state.lastTradeAt && now - state.lastTradeAt < FOMO_WINDOW_MS) {
     flags.push('⚑ Rapid re-entry — less than 10 minutes since your last trade. FOMO check: is this the plan, or the feeling?');
@@ -241,7 +252,7 @@ function renderAccount() {
 function renderPositions() {
   const body = document.getElementById('positions-body');
   if (!state.positions.length) {
-    body.innerHTML = '<tr><td colspan="6" class="muted">No open positions. Pick a token above and paper-trade it — with a reason.</td></tr>';
+    body.innerHTML = '<tr><td colspan="6" class="muted">No open positions. Pick a token above and paper-trade it.</td></tr>';
     return;
   }
   body.innerHTML = state.positions.map((p) => {
@@ -301,10 +312,66 @@ function exportStamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
+// Trade mix: open entries bucketed by their (optional) reason. A typed
+// reason that exactly matches a chip label counts as that chip; any other
+// typed text is "written"; no reason at all is "unlabelled".
+function renderLogMix() {
+  const el = document.getElementById('log-mix');
+  if (!el) return;
+  const opens = state.log.filter((e) => e.type === 'open');
+  if (!opens.length) { el.textContent = ''; return; }
+  const counts = { plan: 0, news: 0, gut: 0, trying: 0, written: 0, unlabelled: 0 };
+  for (const e of opens) {
+    const r = (e.reason || '').trim();
+    if (r === 'Following my plan') counts.plan++;
+    else if (r === 'News') counts.news++;
+    else if (r === 'Gut feeling') counts.gut++;
+    else if (r === 'Just trying it') counts.trying++;
+    else if (r === '') counts.unlabelled++;
+    else counts.written++;
+  }
+  const parts = [];
+  if (counts.plan) parts.push(`${counts.plan} plan`);
+  if (counts.news) parts.push(`${counts.news} news`);
+  if (counts.gut) parts.push(`${counts.gut} gut feeling`);
+  if (counts.trying) parts.push(`${counts.trying} trying it`);
+  if (counts.written) parts.push(`${counts.written} written`);
+  if (counts.unlabelled) parts.push(`${counts.unlabelled} unlabelled`);
+  el.textContent = parts.length ? `Trade mix: ${parts.join(' · ')}` : '';
+}
+
+function fmtHold(ms) {
+  const mins = Math.round(ms / 60000);
+  if (mins < 60) return `${mins} min`;
+  return `${Math.round((ms / 3600000) * 10) / 10} h`;
+}
+
+// Behavior pattern (aggregate, not a per-trade flag): the disposition
+// effect — cutting winners much faster than losers are let run. Needs a
+// fair sample of both before it says anything.
+function renderPatterns() {
+  const el = document.getElementById('log-patterns');
+  if (!el) return;
+  const closes = state.log.filter((e) => e.type === 'close' && typeof e.holdMs === 'number');
+  const wins = closes.filter((e) => e.pnl > 0);
+  const losses = closes.filter((e) => e.pnl < 0);
+  let text = '';
+  if (wins.length >= 2 && losses.length >= 2) {
+    const avgWin = wins.reduce((s, e) => s + e.holdMs, 0) / wins.length;
+    const avgLoss = losses.reduce((s, e) => s + e.holdMs, 0) / losses.length;
+    if (avgWin < avgLoss / 2) {
+      text = `Pattern noticed: you cut winners much faster than you let losers run — average win held ${fmtHold(avgWin)}, average loss held ${fmtHold(avgLoss)}. That's the disposition effect.`;
+    }
+  }
+  el.textContent = text;
+}
+
 function renderLog() {
   const list = document.getElementById('log-list');
   document.getElementById('export-json-btn').disabled = !state.log.length;
   document.getElementById('export-csv-btn').disabled = !state.log.length;
+  renderLogMix();
+  renderPatterns();
   if (!state.log.length) { list.innerHTML = '<p class="muted">No trades yet.</p>'; return; }
   list.innerHTML = state.log.slice().reverse().map((e) => `
     <div class="log-entry">
@@ -314,8 +381,8 @@ function renderLog() {
         <span class="muted">${new Date(e.ts).toLocaleString()} · ${fmtUsd(e.sizeUsd, 0)} @ ${fmtPrice(e.price)}
         ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(e.pnl)}</span>` : ''}</span>
       </div>
-      <p><strong>Reason:</strong> ${esc(e.reason)}</p>
-      <p><strong>Exit plan:</strong> ${esc(e.exitPlan)}</p>
+      <p><strong>Reason:</strong> ${esc(e.reason) || '—'}</p>
+      <p><strong>Exit plan:</strong> ${esc(e.exitPlan) || '—'}</p>
       ${(e.flags || []).map((f) => `<p class="neg">${esc(f)}</p>`).join('')}
     </div>`).join('');
 }
@@ -325,6 +392,34 @@ function showFlagBanner(flags) {
   if (!flags.length) { banner.classList.add('hidden'); return; }
   banner.innerHTML = '<strong>Habit check before you trade:</strong><br>' + flags.map(esc).join('<br>');
   banner.classList.remove('hidden');
+}
+
+// ---------------- reason chips ----------------
+// One-tap, optional reasons. At most one chip is selected; tapping the
+// selected chip again clears it. A typed reason always wins over a chip.
+const REASON_CHIPS = [
+  { id: 'chip-plan', label: 'Following my plan' },
+  { id: 'chip-news', label: 'News' },
+  { id: 'chip-gut', label: 'Gut feeling' },
+  { id: 'chip-trying', label: 'Just trying it' },
+];
+let selectedChip = ''; // label of the selected chip, '' = none
+
+function renderChips() {
+  for (const chip of REASON_CHIPS) {
+    const el = document.getElementById(chip.id);
+    if (!el) continue;
+    const on = selectedChip === chip.label;
+    el.classList.toggle('chip-on', on);
+    el.dataset.pressed = on ? 'true' : 'false';
+  }
+}
+function clearChip() { selectedChip = ''; renderChips(); }
+for (const chip of REASON_CHIPS) {
+  document.getElementById(chip.id).addEventListener('click', () => {
+    selectedChip = selectedChip === chip.label ? '' : chip.label;
+    renderChips();
+  });
 }
 
 // ---------------- trading ----------------
@@ -346,12 +441,17 @@ function updateSizeHint() {
     ? `⚠ That is more than your paper cash (${fmtUsd(state.cash)}).`
     : `= ${pct.toFixed(1)}% of your paper cash (${fmtUsd(state.cash)} available).` +
       (pct > 50 ? ' Over half your cash in one trade — is that the plan?' : '');
+  // With a size typed, the banner can also judge size-based flags
+  // (sizing up after a loss) — still before the trade is confirmed.
+  const coin = markets.find((m) => m.id === document.getElementById('f-coin-id').value);
+  if (coin) showFlagBanner(computeOpenFlags(coin, Date.now(), size > 0 ? size : undefined));
 }
 
 function openTradeModal(coinId) {
   const coin = markets.find((m) => m.id === coinId);
   if (!coin) return;
   form.reset();
+  clearChip();
   document.getElementById('f-coin-id').value = coin.id;
   document.getElementById('f-side').value = 'open';
   document.getElementById('f-coin-label').value = `${coin.name} (${coin.symbol.toUpperCase()}) @ ${fmtPrice(coin.current_price)}`;
@@ -368,7 +468,7 @@ function closePosition(positionId) {
   const p = state.positions.find((x) => x.id === positionId);
   if (!p) return;
   const { now, pnl } = positionValue(p);
-  // Closing also goes through the log: reason + how the exit matched the plan.
+  // Closing also goes through the log (the reason stays optional, as on opens).
   document.getElementById('f-coin-id').value = p.id; // position id in close mode
   document.getElementById('f-side').value = 'close';
   document.getElementById('f-coin-label').value = `${p.name} (${p.symbol.toUpperCase()}) @ ${fmtPrice(now)} · P&L ${fmtUsd(pnl)}`;
@@ -378,6 +478,7 @@ function closePosition(positionId) {
   document.getElementById('f-size').value = Math.round(p.qty * p.entryPrice);
   form.querySelector('#f-reason').value = '';
   form.querySelector('#f-exit').value = '';
+  clearChip();
   updateSizeHint();
   showFlagBanner([]);
   modal.classList.remove('hidden');
@@ -386,9 +487,10 @@ function closePosition(positionId) {
 form.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const side = document.getElementById('f-side').value;
-  const reason = document.getElementById('f-reason').value.trim();
+  // The reason is optional: typed text wins, then the selected chip,
+  // then an honest empty string. Habits are measured from behavior.
+  const reason = document.getElementById('f-reason').value.trim() || selectedChip;
   const exitPlan = document.getElementById('f-exit').value.trim();
-  if (!reason || !exitPlan) return; // required by the form too — belt and suspenders
   const now = Date.now();
 
   if (side === 'open') {
@@ -397,7 +499,7 @@ form.addEventListener('submit', (ev) => {
     const sizeUsd = parseFloat(document.getElementById('f-size').value);
     if (!coin || !(sizeUsd > 0)) return;
     if (sizeUsd > state.cash) { alert(`Not enough paper cash — you have ${fmtUsd(state.cash)}.`); return; }
-    const flags = computeOpenFlags(coin, now);
+    const flags = computeOpenFlags(coin, now, sizeUsd);
     const qty = sizeUsd / coin.current_price;
     state.positions.push({
       id: 'pos_' + now.toString(36), coinId: coin.id, symbol: coin.symbol, name: coin.name,
@@ -413,7 +515,8 @@ form.addEventListener('submit', (ev) => {
     state.cash += proceeds;
     state.realized += pnl;
     state.lastCloseByCoin[p.coinId] = { ts: now, pnl };
-    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, flags: [] });
+    state.lastClose = { ts: now, pnl, sizeUsd: p.qty * p.entryPrice }; // entry size, for the sizing-up check
+    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: [] });
     state.positions = state.positions.filter((x) => x.id !== p.id);
   }
 

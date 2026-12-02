@@ -11,7 +11,8 @@
   <div class="brand">
     <h1>Paper Desk</h1>
     <p class="tagline">A paper-trading screener + decision log.
-    Every trade needs a reason — written <em>before</em> you trade.</p>
+    Your habits are measured from what you <em>do</em> — timing, sizing, exits — not from what you say.
+    A reason is welcome, never required.</p>
   </div>
   <div class="wallet-box">
     <button id="wallet-btn" class="btn btn-wallet">Connect Solana Wallet</button>
@@ -81,7 +82,7 @@
           <tr><th>Token</th><th>Size</th><th>Entry</th><th>Now</th><th>Unrealized P&amp;L</th><th></th></tr>
         </thead>
         <tbody id="positions-body">
-          <tr><td colspan="6" class="muted">No open positions. Pick a token above and paper-trade it — with a reason.</td></tr>
+          <tr><td colspan="6" class="muted">No open positions. Pick a token above and paper-trade it.</td></tr>
         </tbody>
       </table>
     </div>
@@ -95,15 +96,19 @@
         <button id="export-csv-btn" class="btn btn-ghost btn-small">Export log (CSV)</button>
       </div>
     </div>
-    <p class="muted">Every paper trade is written here with its reasoning — and flagged when it looks like
-    revenge trading or a FOMO re-entry. The log is the coach. Export it to review your habits.</p>
+    <p class="muted">Every paper trade is written here — and judged by behavior, not testimony:
+    the log flags revenge trading, FOMO re-entries, and sizing up after a loss from your timing
+    and sizing alone, and watches how long you hold winners versus losers. A reason is optional.
+    The log is the coach. Export it to review your habits.</p>
+    <p id="log-mix" class="muted small"></p>
+    <p id="log-patterns" class="pattern-line"></p>
     <div id="log-list" class="log-list">
       <p class="muted">No trades yet.</p>
     </div>
   </section>
 </main>
 
-<!-- Trade modal: decision-log entry is REQUIRED before any trade executes -->
+<!-- Trade modal: every trade lands in the decision log; the reason is optional -->
 <div id="trade-modal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-card">
     <h3 id="trade-title">Paper trade</h3>
@@ -117,11 +122,17 @@
         <input id="f-size" type="number" min="1" step="any" required placeholder="e.g. 500">
       </label>
       <p id="f-size-hint" class="muted small"></p>
-      <label>Reason for entry *
-        <textarea id="f-reason" required rows="2" placeholder="Why this trade, why now? (required)"></textarea>
+      <div class="chip-row" role="group" aria-label="Quick reason (optional)">
+        <button type="button" class="chip" id="chip-plan">Following my plan</button>
+        <button type="button" class="chip" id="chip-news">News</button>
+        <button type="button" class="chip" id="chip-gut">Gut feeling</button>
+        <button type="button" class="chip" id="chip-trying">Just trying it</button>
+      </div>
+      <label>Reason (optional) — or tap one above
+        <textarea id="f-reason" rows="2" placeholder="Why this trade, why now?"></textarea>
       </label>
-      <label>Exit plan *
-        <textarea id="f-exit" required rows="2" placeholder="Where do you take profit / cut the loss? (required)"></textarea>
+      <label>Exit plan (optional)
+        <textarea id="f-exit" rows="2" placeholder="Where do you take profit / cut the loss?"></textarea>
       </label>
       <div class="modal-actions">
         <button type="button" id="trade-cancel" class="btn btn-ghost">Cancel</button>
