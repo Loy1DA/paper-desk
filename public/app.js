@@ -52,7 +52,19 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const REVENGE_WINDOW_MS = 30 * 60 * 1000;  // re-enter same coin <30 min after a losing close
 const FOMO_WINDOW_MS = 10 * 60 * 1000;     // any new trade <10 min after the previous one
 const FOMO_SURGE_PCT = 8;                  // buying a coin already up >8% in 24h
-const ESCALATION_WINDOW_MS = 30 * 60 * 1000; // sizing up <30 min after a losing close
+const ESCALATION_WINDOW_MS = 30 * 60 * 1000; // sizing up <30 min after a closing trade
+const TOP_ZONE = 0.98;    // buying at >= 98% of the 7-day high = buying the top
+const BOTTOM_ZONE = 1.02; // exiting at <= 102% of the 7-day low = selling the bottom
+
+// The coin's usable 7-day sparkline prices (CoinGecko's sparkline_in_7d),
+// or [] when the data is absent or degenerate. Shared by the top/bottom
+// flags; a coin without sparkline data simply never fires them.
+function sparkPrices(coin) {
+  const raw = coin && coin.sparkline_in_7d && Array.isArray(coin.sparkline_in_7d.price)
+    ? coin.sparkline_in_7d.price.filter((n) => typeof n === 'number' && isFinite(n))
+    : [];
+  return raw.length >= 2 ? raw : [];
+}
 
 // sizeUsd is optional: the pre-trade banner can only judge size once the
 // trader has typed one; the submit path always passes it.
@@ -66,11 +78,38 @@ function computeOpenFlags(coin, now, sizeUsd) {
   if (sizeUsd > 0 && lc && lc.pnl < 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
     flags.push('⚑ Sizing up after a loss — this trade is bigger than the one you just closed in the red. Doubling down, or a new plan?');
   }
+  if (sizeUsd > 0 && lc && lc.pnl > 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
+    flags.push('⚑ Sizing up after a win — this trade is bigger than the one you just closed in profit. House money is still your money.');
+  }
+  const spark = sparkPrices(coin);
+  if (spark.length && coin.current_price >= TOP_ZONE * Math.max(...spark)) {
+    flags.push('⚑ Bought the top — this token is within 2% of its 7-day high. The move already happened without you; what makes it continue?');
+  }
+  if (state.positions.some((p) => p.coinId === coin.id && coin.current_price < p.entryPrice)) {
+    flags.push("⚑ Averaging down — you're adding to a position that's already underwater. New information, or refusing to be wrong?");
+  }
+  if (trendingCoinIds.has(coin.id)) {
+    flags.push("⚑ Herd check — this token is trending right now. Your idea, or the crowd's?");
+  }
   if (state.lastTradeAt && now - state.lastTradeAt < FOMO_WINDOW_MS) {
     flags.push('⚑ Rapid re-entry — less than 10 minutes since your last trade. FOMO check: is this the plan, or the feeling?');
   }
   if ((coin.price_change_percentage_24h ?? 0) > FOMO_SURGE_PCT) {
     flags.push(`⚑ Chasing green — this token is already up ${fmtPct(coin.price_change_percentage_24h)} in 24h.`);
+  }
+  return flags;
+}
+
+// Close-side flags, computed at submit time from the position's coin as it
+// currently stands in the markets array. Stored on the close entry exactly
+// like open flags (log rendering, exports, and the account flag counter
+// already count every entry's flags).
+function computeCloseFlags(position, exitPrice) {
+  const flags = [];
+  const coin = markets.find((m) => m.id === position.coinId);
+  const spark = sparkPrices(coin);
+  if (spark.length && exitPrice <= BOTTOM_ZONE * Math.min(...spark)) {
+    flags.push("⚑ Sold the bottom — you exited within 2% of this token's 7-day low. Panic, or a plan?");
   }
   return flags;
 }
@@ -134,6 +173,11 @@ const FRESH_CLASS = {
   "Everybody's already eating": 'fresh-eaten',
 };
 let cookingLoading = false;
+// Coin ids from the most recent cooking payload's COIN specials (category
+// specials never count). Feeds the herd-check flag: the panel that shows
+// you the crowd also notices when you buy straight off it. Empty whenever
+// the kitchen is quiet or has not spoken yet.
+let trendingCoinIds = new Set();
 
 function renderCooking(payload) {
   const list = document.getElementById('cooking-list');
@@ -160,6 +204,9 @@ async function loadCooking() {
     const res = await fetch('/api/cooking');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
+    trendingCoinIds = new Set((payload.specials || [])
+      .filter((s) => s && s.kind === 'coin' && s.coinId)
+      .map((s) => s.coinId));
     renderCooking(payload);
     src.textContent = payload.quiet
       ? 'Nothing new is trending right now.'
@@ -201,18 +248,44 @@ function renderSearchCount(visibleCount) {
     : '';
 }
 
+// 7-day sparkline: a tiny inline SVG polyline from CoinGecko's
+// sparkline_in_7d.price, downsampled to at most ~40 points. Green when the
+// week ends at or above where it started, red when below (the app's pos/neg
+// palette). Missing or degenerate data renders a muted dash — never a crash.
+function sparklineSvg(coin) {
+  const raw = coin && coin.sparkline_in_7d && Array.isArray(coin.sparkline_in_7d.price)
+    ? coin.sparkline_in_7d.price.filter((n) => typeof n === 'number' && isFinite(n))
+    : [];
+  if (raw.length < 2) return '<span class="muted">—</span>';
+  const MAX_POINTS = 40, W = 96, H = 28, PAD = 2;
+  const step = Math.ceil(raw.length / MAX_POINTS);
+  const pts = [];
+  for (let i = 0; i < raw.length; i += step) pts.push(raw[i]);
+  if (pts[pts.length - 1] !== raw[raw.length - 1]) pts.push(raw[raw.length - 1]);
+  const min = Math.min(...pts);
+  const max = Math.max(...pts);
+  const span = max - min;
+  const coords = pts.map((p, i) => {
+    const x = (i / (pts.length - 1)) * (W - 1);
+    const y = span === 0 ? H / 2 : PAD + (1 - (p - min) / span) * (H - 2 * PAD);
+    return `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`;
+  }).join(' ');
+  const up = raw[raw.length - 1] >= raw[0];
+  return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${coords}" fill="none" stroke="${up ? '#3fb950' : '#f85149'}" stroke-width="1.5"/></svg>`;
+}
+
 function renderScreener() {
   const body = document.getElementById('screener-body');
   const visible = visibleMarkets();
   renderSearchCount(visible.length);
   if (!markets.length) {
     body.innerHTML = marketsError
-      ? '<tr><td colspan="7" class="muted">Market data failed to load. Check your connection and hit <strong>Refresh prices</strong> above.</td></tr>'
-      : '<tr><td colspan="7" class="muted">No tokens returned for this filter right now. Try the other view or Refresh prices.</td></tr>';
+      ? '<tr><td colspan="8" class="muted">Market data failed to load. Check your connection and hit <strong>Refresh prices</strong> above.</td></tr>'
+      : '<tr><td colspan="8" class="muted">No tokens returned for this filter right now. Try the other view or Refresh prices.</td></tr>';
     return;
   }
   if (!visible.length) {
-    body.innerHTML = '<tr><td colspan="7" class="muted">No tokens match your search. Clear the search to see the full list.</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" class="muted">No tokens match your search. Clear the search to see the full list.</td></tr>';
     return;
   }
   body.innerHTML = visible.map((c) => `
@@ -223,6 +296,7 @@ function renderScreener() {
       <td class="${(c.price_change_percentage_24h ?? 0) >= 0 ? 'pos' : 'neg'}">${fmtPct(c.price_change_percentage_24h)}</td>
       <td>${fmtBig(c.total_volume)}</td>
       <td>${fmtBig(c.market_cap)}</td>
+      <td>${sparklineSvg(c)}</td>
       <td><button class="btn btn-small" data-trade="${esc(c.id)}" ${marketsStubbed ? 'disabled title="Stub data — trading disabled"' : ''}>Paper buy</button></td>
     </tr>`).join('');
   body.querySelectorAll('[data-trade]').forEach((btn) =>
@@ -314,12 +388,12 @@ function exportStamp() {
 
 // Trade mix: open entries bucketed by their (optional) reason. A typed
 // reason that exactly matches a chip label counts as that chip; any other
-// typed text is "written"; no reason at all is "unlabelled".
-function renderLogMix() {
-  const el = document.getElementById('log-mix');
-  if (!el) return;
+// typed text is "written"; no reason at all is "unlabelled". Returns the
+// rendered line, or '' when there are no opens. Shared by the log section
+// and the Habit Report.
+function tradeMixText() {
   const opens = state.log.filter((e) => e.type === 'open');
-  if (!opens.length) { el.textContent = ''; return; }
+  if (!opens.length) return '';
   const counts = { plan: 0, news: 0, gut: 0, trying: 0, written: 0, unlabelled: 0 };
   for (const e of opens) {
     const r = (e.reason || '').trim();
@@ -337,7 +411,13 @@ function renderLogMix() {
   if (counts.trying) parts.push(`${counts.trying} trying it`);
   if (counts.written) parts.push(`${counts.written} written`);
   if (counts.unlabelled) parts.push(`${counts.unlabelled} unlabelled`);
-  el.textContent = parts.length ? `Trade mix: ${parts.join(' · ')}` : '';
+  return parts.length ? `Trade mix: ${parts.join(' · ')}` : '';
+}
+
+function renderLogMix() {
+  const el = document.getElementById('log-mix');
+  if (!el) return;
+  el.textContent = tradeMixText();
 }
 
 function fmtHold(ms) {
@@ -348,22 +428,51 @@ function fmtHold(ms) {
 
 // Behavior pattern (aggregate, not a per-trade flag): the disposition
 // effect — cutting winners much faster than losers are let run. Needs a
-// fair sample of both before it says anything.
-function renderPatterns() {
-  const el = document.getElementById('log-patterns');
-  if (!el) return;
+// fair sample of both before it says anything. Returns the sentence, or
+// null when the pattern does not apply. Shared by the log section and the
+// Habit Report.
+function dispositionSentence() {
   const closes = state.log.filter((e) => e.type === 'close' && typeof e.holdMs === 'number');
   const wins = closes.filter((e) => e.pnl > 0);
   const losses = closes.filter((e) => e.pnl < 0);
-  let text = '';
   if (wins.length >= 2 && losses.length >= 2) {
     const avgWin = wins.reduce((s, e) => s + e.holdMs, 0) / wins.length;
     const avgLoss = losses.reduce((s, e) => s + e.holdMs, 0) / losses.length;
     if (avgWin < avgLoss / 2) {
-      text = `Pattern noticed: you cut winners much faster than you let losers run — average win held ${fmtHold(avgWin)}, average loss held ${fmtHold(avgLoss)}. That's the disposition effect.`;
+      return `Pattern noticed: you cut winners much faster than you let losers run — average win held ${fmtHold(avgWin)}, average loss held ${fmtHold(avgLoss)}. That's the disposition effect.`;
     }
   }
-  el.textContent = text;
+  return null;
+}
+
+// Behavior pattern (aggregate): the tilt window — a burst of new trades
+// in the half hour right after a losing close. For each losing close,
+// count the opens in (closeTs, closeTs + 30 min]; the pattern exists when
+// the worst window holds at least 3. Returns {count, closeTs} or null.
+const TILT_WINDOW_MS = 30 * 60 * 1000;
+const TILT_MIN_OPENS = 3;
+function tiltPattern() {
+  const opens = state.log.filter((e) => e.type === 'open');
+  let worst = null;
+  for (const c of state.log) {
+    if (c.type !== 'close' || !(c.pnl < 0)) continue;
+    const n = opens.filter((o) => o.ts > c.ts && o.ts <= c.ts + TILT_WINDOW_MS).length;
+    if (n >= TILT_MIN_OPENS && (!worst || n > worst.count)) worst = { count: n, closeTs: c.ts };
+  }
+  return worst;
+}
+
+function tiltSentence() {
+  const w = tiltPattern();
+  if (!w) return null;
+  return `Pattern noticed: a tilt window — ${w.count} trades within 30 minutes of a losing close (${new Date(w.closeTs).toLocaleString()}). After a loss, the next half hour is where accounts leak.`;
+}
+
+function renderPatterns() {
+  const el = document.getElementById('log-patterns');
+  if (!el) return;
+  const sentences = [dispositionSentence(), tiltSentence()].filter(Boolean);
+  el.innerHTML = sentences.map(esc).join('<br>');
 }
 
 function renderLog() {
@@ -372,6 +481,7 @@ function renderLog() {
   document.getElementById('export-csv-btn').disabled = !state.log.length;
   renderLogMix();
   renderPatterns();
+  renderReport();
   if (!state.log.length) { list.innerHTML = '<p class="muted">No trades yet.</p>'; return; }
   list.innerHTML = state.log.slice().reverse().map((e) => `
     <div class="log-entry">
@@ -385,6 +495,162 @@ function renderLog() {
       <p><strong>Exit plan:</strong> ${esc(e.exitPlan) || '—'}</p>
       ${(e.flags || []).map((f) => `<p class="neg">${esc(f)}</p>`).join('')}
     </div>`).join('');
+}
+
+// ---------------- habit report (the payoff screen) ----------------
+// One card that totals the log up: activity, outcomes, and every habit
+// signal in one place. Pure builders first (testable), then the renderer.
+// One categorizer for every flag the engine can raise, with the Habit
+// Score deduction each instance costs. The report breakdown, the score,
+// and the deduction list all read from this table — a flag is categorized
+// the same way everywhere it appears.
+const FLAG_TYPES = [
+  { label: 'Revenge trades', deduction: 6, test: (f) => /revenge/i.test(f) },
+  { label: 'Rapid re-entries', deduction: 3, test: (f) => f.includes('Rapid re-entry') },
+  { label: 'Chasing green', deduction: 4, test: (f) => f.includes('Chasing green') },
+  { label: 'Sizing up after a loss', deduction: 5, test: (f) => f.includes('Sizing up after a loss') },
+  { label: 'Sizing up after a win', deduction: 4, test: (f) => f.includes('Sizing up after a win') },
+  { label: 'Bought the top', deduction: 4, test: (f) => f.includes('Bought the top') },
+  { label: 'Averaging down', deduction: 4, test: (f) => f.includes('Averaging down') },
+  { label: 'Sold the bottom', deduction: 4, test: (f) => f.includes('Sold the bottom') },
+  { label: 'Herd checks', deduction: 3, test: (f) => f.includes('Herd check') },
+];
+const OTHER_FLAG_DEDUCTION = 2;
+const PATTERN_DEDUCTIONS = [
+  { label: 'Disposition effect', deduction: 8 },
+  { label: 'Tilt window', deduction: 6 },
+];
+const SCORE_MIN_TRADES = 3; // the score stays silent until there is a sample
+
+function flagTypeOf(flag) {
+  for (const t of FLAG_TYPES) if (t.test(flag)) return t.label;
+  return 'Other';
+}
+function deductionOf(label) {
+  const t = FLAG_TYPES.find((x) => x.label === label);
+  return t ? t.deduction : OTHER_FLAG_DEDUCTION;
+}
+
+function habitReport() {
+  const opens = state.log.filter((e) => e.type === 'open');
+  const closes = state.log.filter((e) => e.type === 'close');
+  const wins = closes.filter((e) => e.pnl > 0).length;
+  const winCloses = closes.filter((e) => e.pnl > 0);
+  const lossCloses = closes.filter((e) => e.pnl < 0);
+  const byType = new Map();
+  let flagsTotal = 0;
+  for (const e of state.log) {
+    for (const f of e.flags || []) {
+      flagsTotal++;
+      byType.set(flagTypeOf(f), (byType.get(flagTypeOf(f)) || 0) + 1);
+    }
+  }
+  const order = [...FLAG_TYPES.map((t) => t.label), 'Other'];
+  const flagsByType = order.filter((l) => byType.get(l)).map((l) => ({ type: l, count: byType.get(l) }));
+
+  // Payoff ratio: the average win against the average loss. Winning often
+  // means little if the average loss is the bigger number.
+  const payoffRatio = winCloses.length && lossCloses.length
+    ? Math.round(((winCloses.reduce((s, e) => s + e.pnl, 0) / winCloses.length) /
+        Math.abs(lossCloses.reduce((s, e) => s + e.pnl, 0) / lossCloses.length)) * 100) / 100
+    : null;
+  // Turnover: every dollar that moved, in or out, against the starting account.
+  const turnover = state.log.reduce((s, e) => s + (e.sizeUsd || 0), 0) / START_CASH;
+  const cleanTrades = opens.filter((e) => !(e.flags || []).length).length;
+
+  const disposition = dispositionSentence();
+  const tilt = tiltSentence();
+
+  // Habit Score: 100 minus published deductions — every flag instance at
+  // its table weight, each pattern at most once. Shown only with a real
+  // sample (3+ opens); the deduction list is printed, never hidden.
+  let score = null;
+  if (opens.length >= SCORE_MIN_TRADES) {
+    const deductions = flagsByType.map((f) => ({
+      type: f.type, count: f.count, points: f.count * deductionOf(f.type),
+    }));
+    if (disposition) deductions.push({ type: 'Disposition effect', count: 1, points: PATTERN_DEDUCTIONS[0].deduction });
+    if (tilt) deductions.push({ type: 'Tilt window', count: 1, points: PATTERN_DEDUCTIONS[1].deduction });
+    const total = deductions.reduce((s, d) => s + d.points, 0);
+    score = { value: Math.max(0, 100 - total), deductions };
+  }
+
+  return {
+    trades: opens.length,
+    closed: closes.length,
+    wins,
+    winRate: closes.length ? (wins / closes.length) * 100 : null,
+    realized: state.realized,
+    flagsTotal,
+    flagsByType,
+    payoffRatio,
+    turnover,
+    cleanTrades,
+    score,
+    mix: tradeMixText(),
+    disposition,
+    tilt,
+  };
+}
+
+const REPORT_URL = 'https://paper-desk-tc1w.onrender.com/';
+
+function reportToText() {
+  const r = habitReport();
+  const lines = ['Paper Desk — Habit Report'];
+  lines.push(`Trades taken: ${r.trades} · Closed trades: ${r.closed} · Win rate: ${r.winRate == null ? '—' : Math.round(r.winRate) + '%'} · Realized P&L: ${fmtUsd(r.realized)}`);
+  lines.push(`Payoff ratio: ${r.payoffRatio == null ? '—' : r.payoffRatio.toFixed(2)} · Turnover: ${r.turnover.toFixed(1)}× your starting account · Clean trades: ${r.cleanTrades} of ${r.trades}`);
+  lines.push(r.score == null
+    ? 'Habit score: not enough trades yet (3 minimum)'
+    : `Habit score: ${r.score.value}/100`);
+  if (r.score && r.score.deductions.length) {
+    lines.push('Deductions: ' + r.score.deductions.map((d) => `${d.type} ×${d.count} — −${d.points}`).join('; '));
+  }
+  lines.push(r.flagsTotal
+    ? `Habit flags: ${r.flagsTotal} (${r.flagsByType.map((f) => `${f.type}: ${f.count}`).join(', ')})`
+    : 'Habit flags: 0');
+  if (r.mix) lines.push(r.mix);
+  if (r.disposition) lines.push(r.disposition);
+  if (r.tilt) lines.push(r.tilt);
+  lines.push(REPORT_URL);
+  return lines.join('\n');
+}
+
+function renderReport() {
+  const el = document.getElementById('habit-report');
+  if (!el) return;
+  const btn = document.getElementById('copy-report-btn');
+  const r = habitReport();
+  if (btn) btn.disabled = r.trades === 0;
+  if (!r.trades) {
+    el.innerHTML = '<p class="muted">Make a few trades — your report builds itself from what you do.</p>';
+    return;
+  }
+  const flagsLine = r.flagsTotal
+    ? `Habit flags: <strong>${r.flagsTotal}</strong> — ` +
+      r.flagsByType.map((f) => `${esc(f.type)} ×${f.count}`).join(' · ')
+    : 'Habit flags: <strong>0</strong> — nothing flagged yet.';
+  const scoreHtml = r.score == null
+    ? '<p>Habit score: not enough trades yet (3 minimum)</p>'
+    : `<div class="report-score"><span class="label">Habit score</span><strong class="score-big">${r.score.value}</strong><span class="muted"> / 100</span></div>` +
+      (r.score.deductions.length
+        ? `<p class="muted small">Deductions: ${r.score.deductions.map((d) => `${esc(d.type)} ×${d.count} — −${d.points}`).join(' · ')}</p>`
+        : '<p class="muted small">Deductions: none — a clean sheet.</p>');
+  el.innerHTML = `
+    <div class="report-stats">
+      <div class="stat"><span class="label">Trades taken</span><strong>${r.trades}</strong></div>
+      <div class="stat"><span class="label">Closed trades</span><strong>${r.closed}</strong></div>
+      <div class="stat"><span class="label">Win rate</span><strong>${r.winRate == null ? '—' : Math.round(r.winRate) + '%'}</strong></div>
+      <div class="stat"><span class="label">Realized P&amp;L</span><strong class="${r.realized >= 0 ? 'pos' : 'neg'}">${fmtUsd(r.realized)}</strong></div>
+      <div class="stat"><span class="label">Payoff ratio</span><strong>${r.payoffRatio == null ? '—' : r.payoffRatio.toFixed(2)}</strong></div>
+    </div>
+    ${scoreHtml}
+    <p>${flagsLine}</p>
+    <p class="muted small">Clean trades: ${r.cleanTrades} of ${r.trades}</p>
+    <p class="muted small">Turnover: ${r.turnover.toFixed(1)}× your starting account</p>
+    ${r.mix ? `<p class="muted small">${esc(r.mix)}</p>` : ''}
+    ${r.disposition ? `<p class="pattern-line">${esc(r.disposition)}</p>` : ''}
+    ${r.tilt ? `<p class="pattern-line">${esc(r.tilt)}</p>` : ''}`;
 }
 
 function showFlagBanner(flags) {
@@ -512,11 +778,12 @@ form.addEventListener('submit', (ev) => {
     if (!p) return;
     const { now: priceNow, pnl } = positionValue(p);
     const proceeds = p.qty * priceNow;
+    const closeFlags = computeCloseFlags(p, priceNow);
     state.cash += proceeds;
     state.realized += pnl;
     state.lastCloseByCoin[p.coinId] = { ts: now, pnl };
     state.lastClose = { ts: now, pnl, sizeUsd: p.qty * p.entryPrice }; // entry size, for the sizing-up check
-    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: [] });
+    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: closeFlags });
     state.positions = state.positions.filter((x) => x.id !== p.id);
   }
 
@@ -527,6 +794,32 @@ form.addEventListener('submit', (ev) => {
   renderAccount(); renderPositions(); renderLog();
 });
 
+document.getElementById('copy-report-btn').addEventListener('click', async () => {
+  const btn = document.getElementById('copy-report-btn');
+  const text = reportToText();
+  let ok = false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch { /* clipboard API refused — fall through to the textarea path */ }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      if (typeof ta.select === 'function') ta.select();
+      if (typeof document.execCommand === 'function') ok = document.execCommand('copy');
+      ta.remove();
+    } catch { ok = false; }
+  }
+  if (ok) {
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'Copy report'; }, 1500);
+  }
+});
 document.getElementById('export-json-btn').addEventListener('click', () => {
   if (!state.log.length) return;
   downloadFile(`decision-log-${exportStamp()}.json`, logToJson(), 'application/json');
