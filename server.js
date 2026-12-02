@@ -55,7 +55,7 @@ async function fetchMarketsPage({ category, page, pageSize }) {
     order: 'market_cap_desc',
     per_page: String(pageSize),
     page: String(page),
-    sparkline: 'false',
+    sparkline: 'true',
     price_change_percentage: '24h',
   });
   if (category) params.set('category', category); // e.g. "solana-ecosystem"
@@ -242,6 +242,7 @@ function buildSpecials(trending, gainersById, prev, streaks) {
     }
     return {
       kind: 'coin',
+      coinId: item.id,
       name: `The ${item.name} Plate`,
       sentence,
       freshness,
