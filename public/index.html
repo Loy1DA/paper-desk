@@ -64,10 +64,10 @@
     <div class="table-wrap">
       <table id="screener-table">
         <thead>
-          <tr><th>#</th><th>Token</th><th>Price</th><th>24h %</th><th>24h Volume</th><th>Market Cap</th><th></th></tr>
+          <tr><th>#</th><th>Token</th><th>Price</th><th>24h %</th><th>24h Volume</th><th>Market Cap</th><th>Last 7 days</th><th></th></tr>
         </thead>
         <tbody id="screener-body">
-          <tr><td colspan="7" class="muted">Loading…</td></tr>
+          <tr><td colspan="8" class="muted">Loading…</td></tr>
         </tbody>
       </table>
     </div>
@@ -97,13 +97,24 @@
       </div>
     </div>
     <p class="muted">Every paper trade is written here — and judged by behavior, not testimony:
-    the log flags revenge trading, FOMO re-entries, and sizing up after a loss from your timing
-    and sizing alone, and watches how long you hold winners versus losers. A reason is optional.
-    The log is the coach. Export it to review your habits.</p>
+    the log flags revenge trading, FOMO re-entries, sizing up after a win or a loss, buying the
+    top, selling the bottom, averaging down, and herd buys from your timing, sizing, and the
+    week's price range alone, and watches how long you hold winners versus losers. A reason is
+    optional. The log is the coach. Export it to review your habits.</p>
     <p id="log-mix" class="muted small"></p>
     <p id="log-patterns" class="pattern-line"></p>
     <div id="log-list" class="log-list">
       <p class="muted">No trades yet.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Habit report</h2>
+      <button id="copy-report-btn" class="btn btn-ghost btn-small">Copy report</button>
+    </div>
+    <div id="habit-report">
+      <p class="muted">Make a few trades — your report builds itself from what you do.</p>
     </div>
   </section>
 </main>
