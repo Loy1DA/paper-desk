@@ -7,10 +7,18 @@ Pick tokens from a live CoinGecko-powered screener and open paper positions
 with a paper balance. Every trade lands in a decision log — but **your habits
 are measured from what you do, not what you say**. The log watches your
 behavior — timing, sizing, and how long you hold winners versus losers — and
-pushes back in plain sight, before you confirm: it flags revenge trades
-(re-entering a token right after a losing exit), FOMO-style rapid re-entries,
-and sizing up after a loss, and it calls out the disposition effect when your
-winners are cut much faster than your losers are let run. A reason is welcome
+pushes back in plain sight, before you confirm. Eight flags are computed
+from behavior alone: revenge trades (re-entering a token right after a
+losing exit), FOMO-style rapid re-entries, chasing green (buying a token
+already up >8% in 24h), sizing up after a close — in the red (doubling
+down) or in profit (house money is still your money) — buying the top
+(within 2% of the token's 7-day high), averaging down into an underwater
+position, herd buys (purchasing a token that is trending right now), and
+selling the bottom (exiting within 2% of the 7-day low). Two aggregate patterns watch
+the whole history: the disposition effect (winners cut much faster than
+losers are let run) and the tilt window (a burst of trades in the half
+hour after a losing close). The Habit Report (below) totals it all into a
+**Habit Score** out of 100, with every deduction printed next to it. A reason is welcome
 — one tap on a chip, or a sentence of your own — but it is never required,
 and no flag ever depends on it.
 
@@ -65,13 +73,20 @@ price come from it:
 - **Solana focus:** the "Solana ecosystem only" toggle re-queries the same
   endpoint with `category=solana-ecosystem`.
 - **What it drives:** the screener table (price, 24h change, 24h volume,
-  market cap, rank), paper-position valuation and unrealized P&L (re-priced
-  from the latest screener data), and the "chasing green" habit flag
-  (buying a token already up >8% in 24h).
+  market cap, rank, and a **7-day sparkline** in every row, drawn from the
+  `sparkline_in_7d` price series the markets request now returns),
+  paper-position valuation and unrealized P&L (re-priced
+  from the latest screener data), the "chasing green" habit flag
+  (buying a token already up >8% in 24h), and the bought-the-top /
+  sold-the-bottom flags, which read the same `sparkline_in_7d` series to
+  judge an entry or exit against the token's 7-day high and low.
 - **Trending surface:** `GET /search/trending` (most-searched coins and
   categories), proxied at `/api/cooking`, powers the What's Cooking panel;
   the markets list doubles as the top-gainers source that corroborates a
-  trending coin's 24h move.
+  trending coin's 24h move. The trending data also feeds the habit engine:
+  coin specials carry their CoinGecko id, and buying a coin that is
+  trending at that moment raises the herd-check flag — the panel that
+  shows you the crowd also notices when you buy straight off it.
 - **Rate-limit respect:** responses are cached server-side for 60 seconds;
   the UI labels cached responses.
 - **Attribution:** "Market data provided by CoinGecko API" is shown next to
@@ -123,8 +138,18 @@ This entry was built entirely during the hackathon window (from 1 Dec):
 
 - The Paper Desk web app itself (this repo): CoinGecko-powered screener,
   paper-position engine, decision-log trade flow, and the behavior-measured
-  habit flags (revenge-trade / FOMO / sizing-up-after-a-loss, plus the
-  disposition-effect pattern) — none of which existed before 1 Dec.
+  habit engine — eight per-trade flags (revenge trade, rapid re-entry,
+  chasing green, sizing up after a win or a loss, bought the top,
+  averaging down, herd check, sold the bottom) plus two aggregate
+  patterns (the disposition effect and the tilt window) — none of which
+  existed before 1 Dec.
+- The **Habit Report**: a payoff card under the decision log that totals the
+  whole history — trades, win rate, realized P&L, habit flags by type, the
+  payoff ratio (average win over average loss), turnover against the
+  starting account, clean (flag-free) trades, the trade mix, both patterns,
+  and a **Habit Score** out of 100 built from published per-flag deductions
+  and printed with its full deduction list — with a one-click copyable
+  plain-text summary.
 - The What's Cooking panel: CoinGecko trending narratives with
   snapshot-diffed freshness labels, folded into the same app.
 
