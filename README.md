@@ -3,11 +3,16 @@
 A paper-trading web app built for the **Long Tail** hackathon (CoinGecko API ×
 Superteam, on Solana), **Trading & Financial Markets** track.
 
-Pick tokens from a live CoinGecko-powered screener, open paper positions with a
-paper balance — and **write your reason and exit plan before the trade goes
-through**. Every trade lands in a decision log, and the log pushes back: it
-flags revenge trades (re-entering a token right after a losing exit) and
-FOMO-style rapid re-entries, in plain sight, before you confirm.
+Pick tokens from a live CoinGecko-powered screener and open paper positions
+with a paper balance. Every trade lands in a decision log — but **your habits
+are measured from what you do, not what you say**. The log watches your
+behavior — timing, sizing, and how long you hold winners versus losers — and
+pushes back in plain sight, before you confirm: it flags revenge trades
+(re-entering a token right after a losing exit), FOMO-style rapid re-entries,
+and sizing up after a loss, and it calls out the disposition effect when your
+winners are cut much faster than your losers are let run. A reason is welcome
+— one tap on a chip, or a sentence of your own — but it is never required,
+and no flag ever depends on it.
 
 No real funds, no real trades — the discipline is the product.
 
@@ -117,8 +122,9 @@ for and how fresh that attention is — never that anything is worth buying.
 This entry was built entirely during the hackathon window (from 1 Dec):
 
 - The Paper Desk web app itself (this repo): CoinGecko-powered screener,
-  paper-position engine, mandatory decision-log trade flow, and the
-  revenge-trade / FOMO habit flags — none of which existed before 1 Dec.
+  paper-position engine, decision-log trade flow, and the behavior-measured
+  habit flags (revenge-trade / FOMO / sizing-up-after-a-loss, plus the
+  disposition-effect pattern) — none of which existed before 1 Dec.
 - The What's Cooking panel: CoinGecko trending narratives with
   snapshot-diffed freshness labels, folded into the same app.
 
