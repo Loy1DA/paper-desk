@@ -56,6 +56,13 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 #log-mix { margin: 0 0 .4rem; min-height: 1em; }
 #log-patterns { margin: 0 0 .6rem; min-height: 1em; color: var(--flag); font-size: .88rem; }
 #log-patterns:empty { margin: 0; min-height: 0; }
+.spark { display: block; margin-left: auto; }
+.report-stats { display: flex; gap: 2rem; flex-wrap: wrap; margin-bottom: .2rem; }
+.report-score { display: flex; align-items: baseline; gap: .5rem; margin-top: .5rem; }
+.report-score .label { color: var(--muted); font-size: .8rem; }
+.report-score .score-big { font-size: 2rem; color: var(--accent); }
+#habit-report p { margin: .4rem 0 0; font-size: .92rem; }
+.pattern-line { color: var(--flag); font-size: .88rem; }
 .log-list { display: flex; flex-direction: column; gap: .6rem; }
 .log-entry { border: 1px solid var(--line); border-radius: 8px; padding: .6rem .8rem; }
 .log-entry .head { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
