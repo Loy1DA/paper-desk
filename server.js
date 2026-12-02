@@ -88,7 +88,10 @@ async function fetchMarkets({ category, perPage }) {
       fetchMarketsPage({
         category,
         page: i + 1,
-        pageSize: Math.min(CG_PAGE_SIZE, perPage - i * CG_PAGE_SIZE),
+        // Always a full-size page: CoinGecko paginates by the requested
+        // page size, so a short last page would re-read earlier rows
+        // instead of the tail. The merged slice trims the excess.
+        pageSize: CG_PAGE_SIZE,
       }).then((rows) => ({ ok: true, rows }), (err) => ({ ok: false, err })),
     ),
   );
