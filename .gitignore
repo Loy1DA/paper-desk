@@ -1,0 +1,6 @@
+node_modules/
+.env
+*.log
+.DS_Store
+# Runtime snapshots written by the What's Cooking endpoint (server.js)
+data/
