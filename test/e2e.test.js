@@ -105,6 +105,11 @@ const coin = (id, name, symbol, price, chg) => ({
   id, name, symbol, current_price: price, price_change_percentage_24h: chg,
   total_volume: 1_000_000, market_cap: 10_000_000, market_cap_rank: 1, image: '',
 });
+// Same fixture with a 7-day sparkline series attached (drives the
+// bought-the-top / sold-the-bottom flags).
+const coinS = (id, name, symbol, price, chg, spark) => ({
+  ...coin(id, name, symbol, price, chg), sparkline_in_7d: { price: spark },
+});
 
 (async () => {
   console.log('Paper Desk E2E');
@@ -467,6 +472,405 @@ const coin = (id, name, symbol, price, chg) => ({
     g4('log-patterns').textContent.includes('Pattern noticed') && g4('log-patterns').textContent.includes('disposition effect'));
   check('pattern line quotes both average holds',
     g4('log-patterns').textContent.includes('average win held 15 min') && g4('log-patterns').textContent.includes('average loss held 5.5 h'));
+
+  // ---- 7d sparklines + colspan 8 + habit report (fresh account) ----
+  const t5 = buildContext();
+  const g5 = t5.getEl, run5 = t5.run;
+  let riserPrice = 100;
+  // A rising week. The floor (80) stays below this scenario's exit prices
+  // (90/120) so the sold-the-bottom flag stays out of a history that was
+  // scripted for other flags.
+  const sparkUp = Array.from({ length: 50 }, (_, i) => 80 + i);
+  const t5Markets = () => ({
+    stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(),
+    markets: [
+      { ...coin('riser', 'Riser', 'ris', riserPrice, 12), sparkline_in_7d: { price: sparkUp } },
+      coin('calm', 'Calm', 'clm', 50, 0), // no sparkline data at all
+    ],
+  });
+  const t5Fetch = async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => t5Markets() }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  t5.setFetch(t5Fetch);
+  await tick(); // let the boot load settle before reloading with the new fetch
+  await run5('loadMarkets()');
+
+  // (a) sparkline renders as inline SVG; missing data degrades to a dash
+  check('screener renders an SVG sparkline when data is present',
+    g5('screener-body').innerHTML.includes('<svg') && g5('screener-body').innerHTML.includes('<polyline'));
+  check('rising week draws in the green of the pos palette', g5('screener-body').innerHTML.includes('#3fb950'));
+  check('token without sparkline data renders a dash, no crash',
+    g5('screener-body').innerHTML.includes('Calm') && g5('screener-body').innerHTML.includes('—'));
+
+  // (b) every screener empty-state row spans the new 8 columns
+  t5.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await run5('loadMarkets()');
+  check('no-data row uses colspan 8', g5('screener-body').innerHTML.includes('colspan="8"') && g5('screener-body').innerHTML.includes('No tokens returned'));
+  t5.setFetch(async () => { throw new Error('network down'); });
+  await run5('loadMarkets()');
+  check('error row uses colspan 8', g5('screener-body').innerHTML.includes('colspan="8"') && g5('screener-body').innerHTML.includes('failed to load'));
+  t5.setFetch(t5Fetch);
+  await run5('loadMarkets()');
+  const search5 = g5('token-search');
+  search5.value = 'zzz-no-match'; search5._handlers.input();
+  check('empty-search row uses colspan 8', g5('screener-body').innerHTML.includes('colspan="8"') && g5('screener-body').innerHTML.includes('No tokens match your search'));
+  search5.value = ''; search5._handlers.input();
+
+  // (d) habit report empty state on a fresh account
+  check('report shows its empty state before any trades', g5('habit-report').textContent.includes('Make a few trades'));
+  check('copy button disabled before any trades', g5('copy-report-btn').disabled === true);
+
+  // (c) a scripted history: 3 opens, 2 closes (1 win, 1 loss), 4 flags of 2 types
+  const submit5 = () => g5('trade-form')._handlers.submit({ preventDefault() {} });
+  run5("openTradeModal('riser')");           // up 12% on the day → chasing green
+  g5('chip-plan')._handlers.click();
+  g5('f-size').value = '1000';
+  g5('f-reason').value = '';
+  g5('f-exit').value = '';
+  submit5();
+  run5("openTradeModal('calm')");            // immediately after → rapid re-entry
+  g5('f-size').value = '1000';
+  g5('f-reason').value = '';
+  g5('f-exit').value = '';
+  submit5();
+  riserPrice = 120;
+  await run5('loadMarkets()');
+  run5(`closePosition('${run5("state.positions.find(p => p.coinId === 'riser').id")}')`);
+  submit5();                                  // winning close, +$200
+  run5("openTradeModal('riser')");           // rapid re-entry + chasing green again
+  g5('f-size').value = '500';
+  g5('f-reason').value = '';
+  g5('f-exit').value = '';
+  submit5();
+  riserPrice = 90;
+  await run5('loadMarkets()');
+  run5(`closePosition('${run5("state.positions.find(p => p.coinId === 'riser').id")}')`);
+  submit5();                                  // losing close, ≈ -$125
+
+  const rep5 = run5('habitReport()');
+  check('report counts trades taken and closed trades', rep5.trades === 3 && rep5.closed === 2);
+  check('report win rate is 50%', rep5.winRate === 50);
+  check('report realized P&L is ≈ +$75', Math.abs(rep5.realized - 75) < 0.01);
+  check('report flags total is 4', rep5.flagsTotal === 4);
+  check('report breaks flags down by type',
+    JSON.stringify(rep5.flagsByType) === JSON.stringify([
+      { type: 'Rapid re-entries', count: 2 },
+      { type: 'Chasing green', count: 2 },
+    ]));
+  check('report reuses the trade-mix line', rep5.mix === 'Trade mix: 1 plan · 2 unlabelled');
+  check('report card renders the headline stats',
+    g5('habit-report').innerHTML.includes('Trades taken') && g5('habit-report').innerHTML.includes('50%'));
+  check('report card renders the flag breakdown',
+    g5('habit-report').innerHTML.includes('Chasing green ×2') && g5('habit-report').innerHTML.includes('Rapid re-entries ×2'));
+  check('copy button enabled once there are trades', g5('copy-report-btn').disabled === false);
+
+  // (e) the copyable plain-text report
+  const reportText5 = run5('reportToText()');
+  check('report text carries title, win rate and a flag type',
+    reportText5.startsWith('Paper Desk — Habit Report') &&
+    reportText5.includes('Win rate: 50%') && reportText5.includes('Chasing green: 2'));
+  check('report text ends with the live demo URL',
+    reportText5.trimEnd().endsWith('https://paper-desk-tc1w.onrender.com/'));
+  let copiedText = null;
+  t5.sandbox.navigator = { clipboard: { writeText: async (txt) => { copiedText = txt; } } };
+  await g5('copy-report-btn')._handlers.click();
+  await tick();
+  check('copy button writes the report via the clipboard API', copiedText === reportText5);
+  check('copy button confirms with Copied!', g5('copy-report-btn').textContent === 'Copied!');
+
+  // ---- (f) disposition sentence inside the habit report (fresh account) ----
+  const t6 = buildContext();
+  const g6 = t6.getEl, run6 = t6.run;
+  let delta2Price = 100;
+  t6.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coin('delta', 'Delta', 'del', delta2Price, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); // let the boot load settle before reloading with the new fetch
+  await run6('loadMarkets()');
+  const submit6 = () => g6('trade-form')._handlers.submit({ preventDefault() {} });
+  const roundTrip6 = async (holdMin, exitPrice) => {
+    run6("openTradeModal('delta')");
+    g6('f-size').value = '1000';
+    g6('f-reason').value = '';
+    g6('f-exit').value = '';
+    submit6();
+    run6(`state.positions[state.positions.length - 1].openedAt = Date.now() - ${holdMin * 60000}`);
+    delta2Price = exitPrice;
+    await run6('loadMarkets()');
+    const id = run6('state.positions[0].id');
+    run6(`closePosition('${id}')`);
+    submit6();
+    delta2Price = 100;
+    await run6('loadMarkets()');
+  };
+  await roundTrip6(10, 110);   // winner, held ~10 min
+  await roundTrip6(20, 110);   // winner, held ~20 min
+  await roundTrip6(300, 90);   // loser, held ~5 h
+  await roundTrip6(360, 90);   // loser, held ~6 h
+  check('report builder carries the disposition sentence',
+    (run6('habitReport().disposition') || '').includes('disposition effect'));
+  check('report card renders the disposition sentence',
+    g6('habit-report').innerHTML.includes('Pattern noticed') && g6('habit-report').innerHTML.includes('disposition effect'));
+  check('report text carries the disposition sentence',
+    run6('reportToText()').includes('average win held 15 min'));
+
+  // ---- full habit engine: new per-trade flags (fresh account) ----
+  const t7 = buildContext();
+  const g7 = t7.getEl, run7 = t7.run;
+  let toppyPrice = 99, sinkerPrice = 100, bottomyPrice = 100;
+  let cooking7 = { stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] };
+  const markets7 = () => ({
+    stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(),
+    markets: [
+      coinS('toppy', 'Toppy', 'top', toppyPrice, 0, [50, 100, 80]),     // 7d high 100, low 50
+      coinS('sinker', 'Sinker', 'snk', sinkerPrice, 0, [10, 500]),     // wide range: top/bottom inert
+      coinS('bottomy', 'Bottomy', 'bot', bottomyPrice, 0, [50, 100, 60]), // 7d low 50
+      coinS('herd-coin', 'Herd Coin', 'hrd', 20, 0, [10, 500]),
+      coinS('plain', 'Plain', 'pln', 30, 0, [10, 500]),
+    ],
+  });
+  t7.setFetch(async (url) => url.includes('/api/cooking')
+    ? { ok: true, json: async () => cooking7 }
+    : { ok: true, json: async () => markets7() });
+  await tick(); // let the boot load settle before reloading with the new fetch
+  await run7('loadMarkets()');
+  await run7('loadCooking()');
+  const submit7 = () => g7('trade-form')._handlers.submit({ preventDefault() {} });
+  const open7 = (id, size) => {
+    run7(`openTradeModal('${id}')`);
+    g7('f-size').value = String(size);
+    g7('f-reason').value = '';
+    g7('f-exit').value = '';
+    submit7();
+    return run7('state.log[state.log.length - 1]');
+  };
+  const close7 = (coinId) => {
+    const id = run7(`state.positions.find(p => p.coinId === '${coinId}').id`);
+    run7(`closePosition('${id}')`);
+    submit7();
+    return run7('state.log[state.log.length - 1]');
+  };
+
+  // Bought the top: price 99 is within 2% of the 7-day high (100)
+  run7("openTradeModal('toppy')");
+  check('bought-the-top flag shown in the pre-confirm banner', g7('flag-banner').innerHTML.includes('Bought the top'));
+  g7('trade-cancel')._handlers.click();
+  const topEntry = open7('toppy', 500);
+  check('bought-the-top flag fires at 99% of the 7-day high', topEntry.flags.join(' ').includes('Bought the top'));
+  // Boundary: 97 is outside the 2% zone — no flag (averaging down fires instead)
+  toppyPrice = 97;
+  await run7('loadMarkets()');
+  const belowTop = open7('toppy', 500);
+  check('no bought-the-top flag just below 98% of the high', !belowTop.flags.join(' ').includes('Bought the top'));
+  check('averaging-down flag fires when adding below the entry price', belowTop.flags.join(' ').includes('Averaging down'));
+
+  // Averaging down on a clean coin: fires below entry, silent above it
+  open7('sinker', 1000);                       // entry 100
+  sinkerPrice = 80;
+  await run7('loadMarkets()');
+  const avgDown = open7('sinker', 500);
+  check('averaging-down flag fires on a second underwater buy', avgDown.flags.join(' ').includes('Averaging down'));
+  sinkerPrice = 120;
+  await run7('loadMarkets()');
+  const avgUp = open7('sinker', 500);
+  check('no averaging-down flag when adding above every entry', !avgUp.flags.join(' ').includes('Averaging down'));
+
+  // Herding: only while the coin is a trending COIN special
+  cooking7 = {
+    stubbed: false, quiet: false, source: 'CoinGecko trending (test)', fetchedAt: new Date().toISOString(),
+    specials: [
+      { kind: 'category', name: 'The Crowd Special', sentence: 'A trending group.', freshness: 'On the grill', change24hPct: 5 },
+      { kind: 'coin', coinId: 'herd-coin', name: 'The Herd Coin Plate', sentence: 'Herd Coin is being searched.', freshness: 'On the grill', change24hPct: 3 },
+    ],
+  };
+  await run7('loadCooking()');
+  const herdEntry = open7('herd-coin', 300);
+  check('herd-check flag fires for a currently-trending coin', herdEntry.flags.join(' ').includes('Herd check'));
+  const plainEntry = open7('plain', 300);
+  check('no herd-check flag for a non-trending coin', !plainEntry.flags.join(' ').includes('Herd check'));
+  cooking7 = { stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] };
+  await run7('loadCooking()');
+  const herdQuiet = open7('herd-coin', 300);
+  check('no herd-check flag when the kitchen is quiet', !herdQuiet.flags.join(' ').includes('Herd check'));
+
+  // Sold the bottom: a close within 2% of the 7-day low (50) flags the CLOSE entry
+  const botOpen = open7('bottomy', 1000);      // entry 100
+  bottomyPrice = 50;
+  await run7('loadMarkets()');
+  const botClose = close7('bottomy');
+  check('sold-the-bottom flag fires on a close at the 7-day low', botClose.type === 'close' && botClose.flags.join(' ').includes('Sold the bottom'));
+  check('account flag counter includes close-entry flags',
+    Number(g7('stat-flags').textContent) === run7('state.log.reduce((n, e) => n + (e.flags ? e.flags.length : 0), 0)'));
+  bottomyPrice = 100;
+  await run7('loadMarkets()');
+  open7('bottomy', 1000);
+  bottomyPrice = 75;
+  await run7('loadMarkets()');
+  const midClose = close7('bottomy');
+  check('no sold-the-bottom flag on a mid-range close', !midClose.flags.join(' ').includes('Sold the bottom'));
+
+  // ---- house-money sizing + tilt window (fresh account) ----
+  const t8 = buildContext();
+  const g8 = t8.getEl, run8 = t8.run;
+  let tiltyPrice = 100;
+  t8.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('tilty', 'Tilty', 'tlt', tiltyPrice, 0, [10, 500])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run8('loadMarkets()');
+  const submit8 = () => g8('trade-form')._handlers.submit({ preventDefault() {} });
+  const open8 = (size) => {
+    run8("openTradeModal('tilty')");
+    g8('f-size').value = String(size);
+    g8('f-reason').value = '';
+    g8('f-exit').value = '';
+    submit8();
+    return run8('state.log[state.log.length - 1]');
+  };
+  const close8 = () => {
+    const id = run8('state.positions[0].id');
+    run8(`closePosition('${id}')`);
+    submit8();
+  };
+
+  open8(1000);                                 // entry size 1000 @ 100
+  tiltyPrice = 110;
+  await run8('loadMarkets()');
+  close8();                                    // winning close, entry size 1000
+  const smallAfterWin = open8(500);
+  check('no house-money flag when the post-win trade is smaller', !smallAfterWin.flags.join(' ').includes('Sizing up after a win'));
+  tiltyPrice = 120;
+  await run8('loadMarkets()');
+  close8();                                    // winning close again, entry size 500
+  const bigAfterWin = open8(2000);
+  check('house-money flag fires when sizing up after a win', bigAfterWin.flags.join(' ').includes('Sizing up after a win'));
+  check('house-money entry does not carry the after-a-loss flag', !bigAfterWin.flags.join(' ').includes('Sizing up after a loss'));
+  close8();                                    // flat-ish close to clear the position
+
+  // Tilt: a red close followed by 3 opens inside 30 minutes
+  tiltyPrice = 100;
+  await run8('loadMarkets()');
+  open8(1000);
+  tiltyPrice = 90;
+  await run8('loadMarkets()');
+  close8();                                    // losing close
+  open8(100); open8(100); open8(100);          // three opens in the window
+  check('tilt pattern appears with 3 opens after a losing close',
+    (run8('tiltSentence()') || '').includes('tilt window') && (run8('tiltSentence()') || '').includes('3 trades'));
+  check('tilt sentence renders in the log patterns area', g8('log-patterns').textContent.includes('tilt window'));
+  check('habit report carries the tilt pattern', (run8('habitReport().tilt') || '').includes('tilt window'));
+  check('report card renders the tilt pattern', g8('habit-report').innerHTML.includes('tilt window'));
+
+  // ---- tilt stays hidden with only 2 opens in the window (fresh account) ----
+  const t9 = buildContext();
+  const g9 = t9.getEl, run9 = t9.run;
+  let tilty2Price = 100;
+  t9.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('tilty', 'Tilty', 'tlt', tilty2Price, 0, [10, 500])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run9('loadMarkets()');
+  const submit9 = () => g9('trade-form')._handlers.submit({ preventDefault() {} });
+  const open9 = (size) => {
+    run9("openTradeModal('tilty')");
+    g9('f-size').value = String(size);
+    g9('f-reason').value = '';
+    g9('f-exit').value = '';
+    submit9();
+  };
+  open9(1000);
+  tilty2Price = 90;
+  await run9('loadMarkets()');
+  const posId9 = run9('state.positions[0].id');
+  run9(`closePosition('${posId9}')`);
+  submit9();                                   // losing close
+  open9(100); open9(100);                      // only two opens in the window
+  check('tilt pattern stays hidden with only 2 opens after a losing close', run9('tiltSentence()') === null);
+  check('log patterns area shows no tilt with 2 opens', !g9('log-patterns').textContent.includes('tilt'));
+
+  // ---- report math: payoff ratio, turnover, clean trades, Habit Score ----
+  // Hand-computed history (sparklines are wide, so top/bottom stay inert;
+  // lastTradeAt is reset before opens where rapid re-entry must not fire):
+  //   1. open A $1000 @100            flags: none (clean)
+  //   2. close A @80                  P&L -200 (proceeds 800)
+  //   3. open A $2000 @80             flags: revenge (-6), sizing up after a loss (-5)
+  //   4. close A @100                 P&L +500 (proceeds 2500)
+  //   5. open B $3000 @50             flags: sizing up after a win (-4)
+  //   => score 100 - 15 = 85; payoff (500) / (200) = 2.50;
+  //      turnover (6000 opens + 3300 closes) / 10000 = 0.93; clean 1 of 3.
+  const t10 = buildContext();
+  const g10 = t10.getEl, run10 = t10.run;
+  let aPrice = 100;
+  t10.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('sc-a', 'Score A', 'sca', aPrice, 0, [10, 500]), coinS('sc-b', 'Score B', 'scb', 50, 0, [10, 500])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run10('loadMarkets()');
+  const submit10 = () => g10('trade-form')._handlers.submit({ preventDefault() {} });
+  const open10 = (id, size) => {
+    run10(`openTradeModal('${id}')`);
+    g10('f-size').value = String(size);
+    g10('f-reason').value = '';
+    g10('f-exit').value = '';
+    submit10();
+    return run10('state.log[state.log.length - 1]');
+  };
+  const close10 = (coinId) => {
+    const id = run10(`state.positions.find(p => p.coinId === '${coinId}').id`);
+    run10(`closePosition('${id}')`);
+    submit10();
+  };
+
+  const cleanOpen = open10('sc-a', 1000);
+  check('scripted clean open carries no flags', cleanOpen.flags.length === 0);
+  check('habit score hidden below 3 opens', run10('habitReport().score') === null);
+  check('report says the score needs 3 trades', g10('habit-report').innerHTML.includes('Habit score: not enough trades yet (3 minimum)'));
+  aPrice = 80;
+  await run10('loadMarkets()');
+  close10('sc-a');
+  check('scripted losing close books -$200', run10('state.realized') === -200);
+  run10('state.lastTradeAt = 0'); // keep rapid re-entry out of this measurement
+  const revengeOpen = open10('sc-a', 2000);
+  check('scripted re-entry carries exactly revenge + sizing-up-after-a-loss',
+    revengeOpen.flags.length === 2 &&
+    revengeOpen.flags.join(' ').includes('revenge trade') &&
+    revengeOpen.flags.join(' ').includes('Sizing up after a loss'));
+  check('habit score still hidden at 2 opens', run10('habitReport().score') === null);
+  aPrice = 100;
+  await run10('loadMarkets()');
+  close10('sc-a');
+  check('scripted winning close books +$500', run10('state.realized') === 300);
+  run10('state.lastTradeAt = 0');
+  const houseOpen = open10('sc-b', 3000);
+  check('scripted third open carries exactly the house-money flag',
+    houseOpen.flags.length === 1 && houseOpen.flags.join(' ').includes('Sizing up after a win'));
+
+  const rep10 = run10('habitReport()');
+  check('payoff ratio is avg win over avg loss (500 / 200 = 2.5)', rep10.payoffRatio === 2.5);
+  check('turnover counts opens + closes against the starting account', Math.abs(rep10.turnover - 0.93) < 0.001);
+  check('clean trades counts flag-free opens', rep10.cleanTrades === 1 && rep10.trades === 3);
+  check('habit score math is exact (100 - 6 - 5 - 4 = 85)', rep10.score && rep10.score.value === 85);
+  check('deduction list is grouped by type with points',
+    JSON.stringify(rep10.score.deductions) === JSON.stringify([
+      { type: 'Revenge trades', count: 1, points: 6 },
+      { type: 'Sizing up after a loss', count: 1, points: 5 },
+      { type: 'Sizing up after a win', count: 1, points: 4 },
+    ]));
+  check('report card renders the big score and its deductions',
+    g10('habit-report').innerHTML.includes('score-big') &&
+    g10('habit-report').innerHTML.includes('Revenge trades ×1 — −6') &&
+    g10('habit-report').innerHTML.includes('Sizing up after a win ×1 — −4'));
+  check('report card renders payoff ratio, turnover and clean trades',
+    g10('habit-report').innerHTML.includes('2.50') &&
+    g10('habit-report').innerHTML.includes('Turnover: 0.9× your starting account') &&
+    g10('habit-report').innerHTML.includes('Clean trades: 1 of 3'));
+  const text10 = run10('reportToText()');
+  check('report text contains the score line and deductions',
+    text10.includes('Habit score: 85/100') && text10.includes('Deductions: Revenge trades ×1 — −6'));
+  check('report text contains payoff ratio, turnover and clean trades',
+    text10.includes('Payoff ratio: 2.50') && text10.includes('Turnover: 0.9× your starting account') && text10.includes('Clean trades: 1 of 3'));
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
