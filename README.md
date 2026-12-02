@@ -1,0 +1,138 @@
+# Paper Desk — Paper-Trading Screener + Decision Log
+
+A paper-trading web app built for the **Long Tail** hackathon (CoinGecko API ×
+Superteam, on Solana), **Trading & Financial Markets** track.
+
+Pick tokens from a live CoinGecko-powered screener, open paper positions with a
+paper balance — and **write your reason and exit plan before the trade goes
+through**. Every trade lands in a decision log, and the log pushes back: it
+flags revenge trades (re-entering a token right after a losing exit) and
+FOMO-style rapid re-entries, in plain sight, before you confirm.
+
+No real funds, no real trades — the discipline is the product.
+
+Above the screener sits a **What's Cooking** panel: the narratives people are
+searching for right now, each served as a "special" — a dish-style name, one
+plain descriptive sentence, and a freshness label. It describes attention,
+never direction: no buy calls, no predictions. See
+[What's Cooking — how freshness is decided](#whats-cooking--how-freshness-is-decided).
+
+- **Live demo:** [TODO: add deployed demo URL]
+- **Demo video (≤3 min):** [TODO: add YouTube / Loom / X link]
+
+![TODO: screenshot 1 — screener](docs/screenshot-screener.png)
+![TODO: screenshot 2 — decision-log trade modal](docs/screenshot-trade-modal.png)
+
+## Setup
+
+Requirements: Node.js 18+ (no dependencies to install).
+
+```bash
+git clone [TODO: repo URL]
+cd long-tail-entry
+cp .env.example .env      # optional — the app also runs keyless, see below
+npm start                 # -> http://localhost:3000
+```
+
+### Environment (`.env`)
+
+| Variable | Meaning |
+| --- | --- |
+| `COINGECKO_API_KEY` | Your CoinGecko API key. **Optional:** with no key, the app uses the keyless public API (rate-limited). Hackathon builders can claim the complimentary Analyst-plan key via the Long Tail access form. |
+| `COINGECKO_API_PLAN` | `demo` (default) or `pro` — selects the API host and key header. |
+| `PORT` | Local server port (default `3000`). |
+
+The API key is used **only server-side** by the tiny proxy in `server.js` —
+it is never sent to the browser and never committed (`.env` is gitignored).
+If the CoinGecko API is unreachable, the app degrades to clearly-labelled
+**stub data** instead of breaking, and trading is disabled on stub prices.
+
+## How CoinGecko API is used
+
+CoinGecko data is the core of the product — the screener and every paper
+price come from it:
+
+- **Endpoint:** `GET /coins/markets` (vs_currency=usd, order=market_cap_desc,
+  24h price-change percentage), proxied through `server.js` at `/api/markets`.
+- **Solana focus:** the "Solana ecosystem only" toggle re-queries the same
+  endpoint with `category=solana-ecosystem`.
+- **What it drives:** the screener table (price, 24h change, 24h volume,
+  market cap, rank), paper-position valuation and unrealized P&L (re-priced
+  from the latest screener data), and the "chasing green" habit flag
+  (buying a token already up >8% in 24h).
+- **Trending surface:** `GET /search/trending` (most-searched coins and
+  categories), proxied at `/api/cooking`, powers the What's Cooking panel;
+  the markets list doubles as the top-gainers source that corroborates a
+  trending coin's 24h move.
+- **Rate-limit respect:** responses are cached server-side for 60 seconds;
+  the UI labels cached responses.
+- **Attribution:** "Market data provided by CoinGecko API" is shown next to
+  the screener and in the footer, per the CoinGecko attribution guide.
+
+## What's Cooking — how freshness is decided
+
+The panel is a port of a standalone narrative scanner into this app. The
+server fetches CoinGecko's trending surface (`/search/trending`) and keeps a
+dated snapshot of what trended — one JSON file per UTC day under `data/`
+(gitignored, written at runtime) recording each trending coin id and
+category name with its consecutive-day streak. Every reading is diffed
+against the most recent earlier snapshot, and each special gets exactly one
+freshness label by a deterministic rule:
+
+1. **"Everybody's already eating"** — the move already happened: 24h change
+   ≥ +50% for a coin (≥ +15% market-cap change for a category), *or* the
+   coin/category has trended for 3+ consecutive days.
+2. **"Just smelling it"** — first appearance in our snapshots (and rule 1
+   does not apply).
+3. **"On the grill"** — everything else: seen before, streak under 3 days,
+   move not yet made. Attention is building, not finished.
+
+Up to four specials are served: the two trending categories with the
+largest moves first, then trending coins in search order. If CoinGecko is
+unreachable or rate-limited, the endpoint serves the last good reading
+(marked stale) or a clean "kitchen's quiet" state — it never errors the
+page. Responses are cached server-side for 5 minutes.
+
+The panel is descriptive only. A special says what people are searching
+for and how fresh that attention is — never that anything is worth buying.
+
+## How Solana is used
+
+- **Wallet connect:** the "Connect Solana Wallet" button detects an injected
+  Solana provider (`window.phantom.solana` / `window.solana` — Phantom and
+  other Phantom-compatible wallets).
+- **Sign-message proof:** after connecting, the app asks the wallet to sign a
+  human-readable login-proof message (wallet address + timestamp). No
+  transaction is sent and no funds move — the signature verifies the user
+  controls the wallet they connected with.
+- **Roadmap:** the verified wallet becomes the identity for a future
+  on-chain-attested decision log (log hashes anchored on Solana) and for
+  linking paper-season results to a wallet.
+
+## What was built from 1 Dec onwards
+
+This entry was built entirely during the hackathon window (from 1 Dec):
+
+- The Paper Desk web app itself (this repo): CoinGecko-powered screener,
+  paper-position engine, mandatory decision-log trade flow, and the
+  revenge-trade / FOMO habit flags — none of which existed before 1 Dec.
+- The What's Cooking panel: CoinGecko trending narratives with
+  snapshot-diffed freshness labels, folded into the same app.
+
+## Project layout
+
+```
+server.js          zero-dependency Node server: static hosting + CoinGecko proxy + /api/cooking
+public/index.html  single-page app shell
+public/app.js      screener, What's Cooking panel, paper account (localStorage), decision log, wallet connect
+public/styles.css  styling
+test/e2e.test.js   zero-dependency end-to-end suite (npm test)
+.env.example       environment template (copy to .env)
+BUILD-PLAN.md      what remains to reach the demo deadline
+data/              runtime snapshots for What's Cooking (gitignored, created by the server)
+```
+
+## Notes
+
+- Paper trading only. This is an educational tool, not financial advice.
+- Never commit a real API key. `.env` is gitignored; share `.env.example` only.
