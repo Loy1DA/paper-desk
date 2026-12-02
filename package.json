@@ -1,0 +1,1 @@
+{"description":"Paper-trading screener + decision log — Long Tail hackathon entry (Trading & Financial Markets track).","engines":{"node":">=18"},"name":"long-tail-entry","private":true,"scripts":{"start":"node server.js","test":"node test/e2e.test.js"},"type":"commonjs","version":"0.1.0"}
