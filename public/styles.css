@@ -20,7 +20,9 @@ main { max-width: 1080px; margin: 0 auto; padding: 1rem 1.25rem 2rem; display: f
 .stat .label { color: var(--muted); font-size: .8rem; }
 .stat strong { font-size: 1.15rem; }
 .section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.controls { display: flex; gap: 1rem; align-items: center; }
+.controls { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+.search-input { background: #0d1117; border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: .45rem .6rem; font: inherit; font-size: .9rem; min-width: 180px; }
+#search-count { margin: -.3rem 0 .6rem; min-height: 1em; }
 .toggle { color: var(--muted); font-size: .9rem; display: flex; gap: .4rem; align-items: center; cursor: pointer; }
 .source-line { color: var(--muted); font-size: .85rem; margin: .2rem 0 .6rem; }
 .attribution { color: var(--muted); font-size: .8rem; margin-top: .6rem; }
