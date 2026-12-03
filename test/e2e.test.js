@@ -1395,6 +1395,27 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run16("planVerdictFor('10% of the position', -0.15, 100)") === null &&
     run16("planVerdictFor('exit 10% of the position', 0.15, 100)") === null &&
     run16("planVerdictFor('scale out 10% of the position', 0.15, 100)") === null);
+  check('the word AFTER the number beats the word before it, and claimed words do not re-claim (round 10)',
+    run16("planVerdictFor('10% stop, 20% target', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('10% stop, 20% target', 0.15, 100)") === 'on plan' &&
+    run16("planVerdictFor('10% stop, 20% target', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('20% target, 10% stop', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('10% stop loss', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Stop at 20% profit', -0.15, 100)") === 'unstopped loss' &&
+    run16("planVerdictFor('Stop at 20% profit', 0.25, 100)") === 'past target');
+  check('after-words and downside verbs read as stops (round 10)',
+    run16("planVerdictFor('Exit on a 10% loss', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Sell if it falls 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Sell if it dips 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('10% below entry', -0.15, 100)") === 'through stop');
+  check('"Sell 50% at 20%" stores the target only; the portion rides along unjudged (round 10)',
+    run16("planVerdictFor('Sell 50% at 20%', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('Trim 25% at +20%', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('Sell half at 20%', 0.25, 100)") === 'past target');
+  check('the round-10 optional stablecoins are blocked by id',
+    run16("isStablecoin({ id: 'openusdt', symbol: 'usdt' })") === true &&
+    run16("isStablecoin({ id: 'aquabank-btether', symbol: 'busdt' })") === true &&
+    run16("isStablecoin({ id: 'evausdt', symbol: 'evausdt' })") === true);
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
