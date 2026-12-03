@@ -17,6 +17,7 @@
   <div class="wallet-box">
     <button id="wallet-btn" class="btn btn-wallet">Connect Solana Wallet</button>
     <p id="wallet-status" class="wallet-status">Not connected</p>
+    <p id="solana-strip" class="muted small hidden"></p>
   </div>
 </header>
 
@@ -60,6 +61,11 @@
       <h2>Screener</h2>
       <div class="controls">
         <input type="search" id="token-search" class="search-input" placeholder="Search the top 100…" aria-label="Search tokens by name or symbol">
+        <span class="chip-row" role="group" aria-label="Screener view">
+          <button type="button" class="chip chip-on" id="view-cap">Market cap</button>
+          <button type="button" class="chip" id="view-gainers">Top gainers</button>
+          <button type="button" class="chip" id="view-losers">Top losers</button>
+        </span>
         <label class="toggle">
           <input type="checkbox" id="solana-toggle">
           Solana ecosystem only
@@ -96,6 +102,7 @@
         </tbody>
       </table>
     </div>
+    <p id="positions-note" class="muted small"></p>
   </section>
 
   <section class="card">

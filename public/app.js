@@ -31,6 +31,8 @@ const defaultState = () => ({
 
 let state = load();
 let markets = [];
+let marketsBenchmark = null; // Bitcoin's 24h % change, pinned across views (see loadMarkets)
+let marketsView = null;      // the ecosystem view the CURRENT list was loaded with
 let marketsStubbed = false;
 let marketsError = false;   // last load failed outright (vs. succeeded with zero rows)
 let marketsLoading = false; // in-flight guard for the auto-refresh timer
@@ -80,8 +82,8 @@ function sparkPrices(coin) {
 // the whole account, not against the cash that happens to be idle.
 function accountEquity() {
   const openValue = state.positions.reduce((sum, p) => {
-    const coin = markets.find((m) => m.id === p.coinId);
-    return sum + p.qty * (coin ? coin.current_price : p.entryPrice);
+    const { now } = positionValue(p);
+    return sum + (now != null ? p.qty * now : 0);
   }, 0);
   return state.cash + openValue;
 }
@@ -137,12 +139,16 @@ function computeOpenFlags(coin, now, sizeUsd) {
   }
   // Chasing green is market-relative: the token's 24h move has to beat
   // Bitcoin's by the full surge margin. On a day the whole market rips,
-  // nobody gets flagged for the weather. Without BTC in the loaded set
-  // (test fixtures), the raw threshold applies.
+  // nobody gets flagged for the weather. The benchmark is PINNED
+  // (marketsBenchmark, refreshed by the server on every payload), so
+  // the rule is the same in the full list and the Solana-ecosystem
+  // view; the raw threshold is only the last resort when no Bitcoin
+  // reading has ever arrived.
   const chg = coin.price_change_percentage_24h ?? 0;
   const btc = markets.find((m) => m.id === 'bitcoin');
-  if (btc && coin.id !== 'bitcoin') {
-    const btcChg = btc.price_change_percentage_24h ?? 0;
+  const btcChg = marketsBenchmark != null ? marketsBenchmark
+    : (btc ? (btc.price_change_percentage_24h ?? null) : null);
+  if (btcChg != null && coin.id !== 'bitcoin') {
     if (chg - btcChg > FOMO_SURGE_PCT) {
       flags.push(`⚑ Chasing green — this token is up ${fmtPct(chg)} in 24h while Bitcoin is at ${fmtPct(btcChg)}. You're buying the part that's already stretched.`);
     }
@@ -158,10 +164,13 @@ function computeOpenFlags(coin, now, sizeUsd) {
 // already count every entry's flags).
 function computeCloseFlags(position, exitPrice) {
   const flags = [];
+  // The 7-day range rides on the POSITION (captured at entry, refreshed
+  // whenever the coin is in the loaded list), so this judgment doesn't
+  // depend on which view happens to be on screen at sell time.
   const coin = markets.find((m) => m.id === position.coinId);
   const spark = sparkPrices(coin);
-  if (spark.length && exitPrice <= BOTTOM_ZONE * Math.min(...spark)) {
-    const low = Math.min(...spark);
+  const low = position.weekLow != null ? position.weekLow : (spark.length ? Math.min(...spark) : null);
+  if (low != null && exitPrice <= BOTTOM_ZONE * low) {
     flags.push(`⚑ Sold the bottom — you exited at ${fmtPrice(exitPrice)}, within 2% of this token's 7-day low (${fmtPrice(low)}). Panic, or a plan?`);
   }
   return flags;
@@ -193,6 +202,31 @@ async function loadMarkets() {
     markets = payload.markets || [];
     marketsStubbed = Boolean(payload.stubbed);
     marketsError = false;
+    marketsView = solanaOnly;
+    // Pin the Bitcoin benchmark across views: the server attaches it
+    // to every payload, so the chasing-green rule judges against the
+    // same Bitcoin whether the full list or the Solana-ecosystem list
+    // is on screen (audit catch, 2026-12-03: the rule silently changed
+    // with the view).
+    if (payload.benchmarkBtcChange24h != null) marketsBenchmark = payload.benchmarkBtcChange24h;
+    else {
+      const b = markets.find((m) => m.id === 'bitcoin');
+      if (b && b.price_change_percentage_24h != null) marketsBenchmark = b.price_change_percentage_24h;
+    }
+    // Refresh what each open position last SAW: its last known price
+    // and its 7-day range. A position whose coin drops out of the
+    // loaded list (ecosystem view, failed load) keeps trading on its
+    // last real price — visibly marked stale — instead of snapping
+    // back to entry and pretending to be flat.
+    for (const p of state.positions) {
+      const c = markets.find((m) => m.id === p.coinId);
+      if (!c) continue;
+      p.lastPrice = c.current_price;
+      p.lastPriceAt = Date.now();
+      const spark = sparkPrices(c);
+      if (spark.length) { p.weekHigh = Math.max(...spark); p.weekLow = Math.min(...spark); }
+    }
+    if (state.positions.length) save();
     if (marketsStubbed) {
       showStubBanner(payload.stubReason || '');
     } else {
@@ -215,6 +249,12 @@ async function loadMarkets() {
   renderScreener();
   renderAccount();
   renderPositions();
+  // If the ecosystem switch was flipped while this load was in flight,
+  // the checkbox and the list on screen disagree — load the view the
+  // checkbox actually asks for (audit catch, 2026-12-03).
+  if (marketsView !== null && document.getElementById('solana-toggle').checked !== marketsView) {
+    loadMarkets();
+  }
 }
 
 // ---------------- What's Cooking panel ----------------
@@ -290,12 +330,20 @@ function searchQuery() {
   return el ? el.value.trim().toLowerCase() : '';
 }
 
+// Screener ordering: market cap (the loaded order) by default; the
+// gainers/losers views re-sort the same loaded 100 by 24h move, which
+// is where the long tail inside the list actually shows up.
+let screenerSort = 'cap'; // 'cap' | 'gainers' | 'losers'
 function visibleMarkets() {
   const q = searchQuery();
-  if (!q) return markets;
-  return markets.filter((c) =>
-    (c.name || '').toLowerCase().includes(q) ||
-    (c.symbol || '').toLowerCase().includes(q));
+  const list = q
+    ? markets.filter((c) =>
+      (c.name || '').toLowerCase().includes(q) ||
+      (c.symbol || '').toLowerCase().includes(q))
+    : [...markets];
+  if (screenerSort === 'gainers') list.sort((a, b) => (b.price_change_percentage_24h ?? -Infinity) - (a.price_change_percentage_24h ?? -Infinity));
+  else if (screenerSort === 'losers') list.sort((a, b) => (a.price_change_percentage_24h ?? Infinity) - (b.price_change_percentage_24h ?? Infinity));
+  return list;
 }
 
 function renderSearchCount(visibleCount) {
@@ -398,22 +446,31 @@ const STABLECOIN_IDS = new Set(['tether', 'usd-coin', 'dai', 'binance-usd', 'tru
 const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'PYUSD', 'USDE', 'USDS', 'FRAX', 'LUSD', 'USDD', 'GHO', 'CRVUSD']);
 const isStablecoin = (c) => STABLECOIN_IDS.has(c.id) || STABLECOIN_SYMBOLS.has(String(c.symbol || '').toUpperCase());
 
+// A position is marked at its live price when its coin is in the
+// loaded list; at its LAST KNOWN price (flagged stale) when the coin
+// has dropped out of the current view; and as missing when no price
+// was ever seen. It is never silently marked at entry — that made
+// positions look flat and let sells fill at a made-up price.
 function positionValue(p) {
   const coin = markets.find((m) => m.id === p.coinId);
-  const now = coin ? coin.current_price : p.entryPrice;
-  return { now, pnl: (now - p.entryPrice) * p.qty, pnlPct: p.entryPrice ? ((now - p.entryPrice) / p.entryPrice) * 100 : 0 };
+  const now = coin ? coin.current_price : (p.lastPrice != null ? p.lastPrice : null);
+  if (now == null) return { now: null, stale: false, missing: true, pnl: 0, pnlPct: 0 };
+  return {
+    now,
+    stale: !coin,
+    missing: false,
+    pnl: (now - p.entryPrice) * p.qty,
+    pnlPct: p.entryPrice ? ((now - p.entryPrice) / p.entryPrice) * 100 : 0,
+  };
 }
 
 function renderAccount() {
-  const openValue = state.positions.reduce((sum, p) => {
-    const coin = markets.find((m) => m.id === p.coinId);
-    return sum + p.qty * (coin ? coin.current_price : p.entryPrice);
-  }, 0);
+  const openValue = accountEquity() - state.cash;
   document.getElementById('stat-cash').textContent = fmtUsd(state.cash);
   document.getElementById('stat-equity').textContent = fmtUsd(state.cash + openValue);
   const r = document.getElementById('stat-realized');
   r.textContent = fmtUsd(state.realized);
-  r.className = state.realized >= 0 ? 'pos' : 'neg';
+  r.className = state.realized > 0 ? 'pos' : state.realized < 0 ? 'neg' : 'muted';
   document.getElementById('stat-flags').textContent =
     state.log.reduce((n, e) => n + (e.flags ? e.flags.length : 0), 0);
 }
@@ -425,16 +482,24 @@ function renderPositions() {
     return;
   }
   body.innerHTML = state.positions.map((p) => {
-    const { now, pnl, pnlPct } = positionValue(p);
+    const { now, pnl, pnlPct, stale, missing } = positionValue(p);
+    const pnlClass = missing ? 'muted' : pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : 'muted';
     return `<tr>
       <td><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.symbol.toUpperCase())}</span></td>
-      <td>${p.qty.toLocaleString('en-US', { maximumFractionDigits: 6 })} (${fmtUsd(p.qty * p.entryPrice, 0)})</td>
+      <td>${p.qty.toLocaleString('en-US', { maximumFractionDigits: 6 })} (${fmtUsd(p.qty * (now != null ? now : p.entryPrice), 0)}${missing ? ' at entry — no price seen yet' : ''})</td>
       <td>${fmtPrice(p.entryPrice)}</td>
-      <td>${fmtPrice(now)}</td>
-      <td class="${pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(pnl)} (${fmtPct(pnlPct)})</td>
+      <td>${missing ? '—' : fmtPrice(now)}${stale ? ' <span class="muted small">(last known)</span>' : ''}</td>
+      <td class="${pnlClass}">${missing ? '—' : `${fmtUsd(pnl)} (${fmtPct(pnlPct)})`}</td>
       <td><button class="btn btn-small" data-close="${p.id}">Sell</button></td>
     </tr>`;
   }).join('');
+  const note = document.getElementById('positions-note');
+  if (note) {
+    const staleCount = state.positions.filter((p) => positionValue(p).stale || positionValue(p).missing).length;
+    note.textContent = staleCount
+      ? `${staleCount} position${staleCount === 1 ? '' : 's'} not in the price list on screen — showing the last known price. Sells for those are paused until a live price is back, so a fill can never invent your P&L.`
+      : '';
+  }
   body.querySelectorAll('[data-close]').forEach((btn) =>
     btn.addEventListener('click', () => closePosition(btn.dataset.close)));
 }
@@ -442,23 +507,28 @@ function renderPositions() {
 // ---------------- decision-log export ----------------
 // Pure builders (kept separate from the download trigger so they can be tested).
 function logToJson() {
+  // The full account, not just the log: open positions ride along so
+  // the export can rebuild the account it came from (audit catch,
+  // 2026-12-03: positions were left out).
   return JSON.stringify({
     exportedAt: new Date().toISOString(),
     account: { startCash: START_CASH, cash: state.cash, realizedPnl: state.realized },
+    openPositions: state.positions,
     entries: state.log,
   }, null, 2);
 }
-
 function csvCell(v) {
   const s = String(v ?? '');
-  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-
 function logToCsv() {
-  const head = ['timestamp', 'type', 'symbol', 'name', 'size_usd', 'price', 'pnl_usd', 'reason', 'exit_plan', 'flags'];
+  const head = ['timestamp', 'type', 'symbol', 'name', 'size_usd', 'price', 'pnl_usd', 'sell_pct', 'hold_seconds', 'plan_verdict', 'reason', 'exit_plan', 'flags'];
   const rows = state.log.map((e) => [
     new Date(e.ts).toISOString(), e.type, e.symbol, e.name,
     e.sizeUsd, e.price, e.type === 'close' ? e.pnl : '',
+    e.type === 'close' ? (e.sellPct ?? 100) : '',
+    e.type === 'close' && typeof e.holdMs === 'number' ? Math.round(e.holdMs / 1000) : '',
+    e.type === 'close' ? (e.planVerdict || '') : '',
     e.reason, e.exitPlan, (e.flags || []).join(' | '),
   ].map(csvCell).join(','));
   return [head.join(','), ...rows].join('\n') + '\n';
@@ -656,9 +726,9 @@ function renderLog() {
     <div class="log-entry">
       <div class="head">
         <span><strong>${e.type === 'open' ? 'OPEN' : 'CLOSE'} ${esc(e.symbol.toUpperCase())}</strong>
-        ${(e.flags || []).map((f) => `<span class="flag" title="${esc(f)}">flag</span>`).join('')}</span>
+        ${(e.flags || []).map((f) => `<span class="flag" title="${esc(f)}">${esc(f.split(' — ')[0].replace(/^⚑\s*/, ''))}</span>`).join('')}</span>
         <span class="muted">${new Date(e.ts).toLocaleString()} · ${fmtUsd(e.sizeUsd, 0)} @ ${fmtPrice(e.price)}
-        ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(e.pnl)}</span>${e.sellPct && e.sellPct < 100 ? ` · sold ${e.sellPct}%` : ''}` : ''}</span>
+        ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : 'muted'}">${fmtUsd(e.pnl)}</span>${e.sellPct && e.sellPct < 100 ? ` · sold ${e.sellPct}%` : ''}` : ''}</span>
       </div>
       <p><strong>Reason:</strong> ${esc(e.reason) || '—'}</p>
       <p><strong>Exit plan:</strong> ${esc(e.exitPlan) || '—'}</p>
@@ -780,14 +850,28 @@ function reasonCategory(reason) {
 // first negative = stop) and judge the exit's P&L % against them.
 // Returns null when the plan carries no numbers — unmeasurable plans
 // are never judged. Reported, never scored.
-function planVerdictFor(exitPlan, pnlFrac) {
-  const nums = [...String(exitPlan || '').matchAll(/([+-]?\d+(?:\.\d+)?)\s*%/g)].map((m) => parseFloat(m[1]));
-  if (!nums.length) return null;
-  const target = nums.find((n) => n > 0);
-  const stop = nums.find((n) => n < 0);
-  const pct = pnlFrac * 100;
-  if (stop !== undefined && pct < stop - 0.5) return 'through stop';
-  if (target !== undefined && pct > target + 0.5) return 'past target';
+function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
+  // Numbers in the plan become candidate levels, as return fractions:
+  // percentages directly ("+20%", "-10%"), dollar prices against the
+  // entry ("sell at $150" on a $100 entry = +50%). The first positive
+  // candidate is the target, the first negative one the stop.
+  const candidates = [];
+  for (const m of String(exitPlan || '').matchAll(/(\$)?\s*([+-]?\d+(?:\.\d+)?)\s*(%)?/g)) {
+    const value = parseFloat(m[2]);
+    if (isNaN(value)) continue;
+    if (m[3] === '%') candidates.push(value / 100);
+    else if (m[1] === '$' && entryPrice > 0) candidates.push(value / entryPrice - 1);
+  }
+  if (!candidates.length) return null;
+  const target = candidates.find((n) => n > 0);
+  const stop = candidates.find((n) => n < 0);
+  const TOL = 0.005; // half a percent of slack, as before
+  if (stop !== undefined && pnlFrac < stop - TOL) return 'through stop';
+  if (target !== undefined && pnlFrac > target + TOL) return 'past target';
+  // A losing exit with NO stop in the plan is not "on plan" — the plan
+  // never said how much loss was acceptable (audit catch, 2026-12-03:
+  // a target-only plan stamped every loss on plan).
+  if (pnlFrac < 0 && stop === undefined) return 'unstopped loss';
   return 'on plan';
 }
 
@@ -879,7 +963,11 @@ function habitReport() {
   // (FIFO match per symbol). Exit verdicts: closes stamped at submit
   // time against their position's numeric exit plan. Quick flips:
   // exits within 5 minutes of entry.
-  const plannedOpens = opens.filter((e) => (e.reason || '').trim() || (e.exitPlan || '').trim()).length;
+  // "Stated a plan" means a plan: an exit plan, or the "Following my
+  // plan" reason. Any other reason ("Gut feeling") is not a plan and
+  // no longer counts (audit catch, 2026-12-03).
+  const plannedOpens = opens.filter((e) =>
+    (e.exitPlan || '').trim() || reasonCategory(e.reason) === 'plan').length;
   const unmatched = new Map();
   const splitMap = new Map();
   for (const e of state.log) {
@@ -907,6 +995,7 @@ function habitReport() {
     onPlan: judgedCloses.filter((e) => e.planVerdict === 'on plan').length,
     pastTarget: judgedCloses.filter((e) => e.planVerdict === 'past target').length,
     throughStop: judgedCloses.filter((e) => e.planVerdict === 'through stop').length,
+    unstoppedLoss: judgedCloses.filter((e) => e.planVerdict === 'unstopped loss').length,
   };
   // Quick flips count FULL exits only: a partial sell inside 5 minutes
   // is trimming or taking profit, not a flip — you never left (audit
@@ -985,12 +1074,12 @@ function reportToText() {
     ? `Habit flags: ${r.flagsTotal} (${r.flagsByType.map((f) => `${f.type}: ${f.count}`).join(', ')})`
     : 'Habit flags: 0');
   if (r.mix) lines.push(r.mix);
-  lines.push(`Stated a plan on ${r.plannedOpens} of ${r.trades} opens`);
+  lines.push(`Came in with a plan (an exit plan, or "Following my plan") on ${r.plannedOpens} of ${r.trades} opens`);
   if (r.reasonSplit.length) {
     lines.push('Results by reason: ' + r.reasonSplit.map((s) => `${s.category}: ${s.closed} closed, ${fmtUsd(s.pnl)}`).join(' · '));
   }
   if (r.planVerdicts.judged) {
-    lines.push(`Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} ran past the target, ${r.planVerdicts.throughStop} fell through the stop)`);
+    lines.push(`Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} ran past the target, ${r.planVerdicts.throughStop} fell through the stop${r.planVerdicts.unstoppedLoss ? `, ${r.planVerdicts.unstoppedLoss} lost with no stop in the plan` : ''})`);
   }
   if (r.flipFlops.total) {
     lines.push(`Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} full exits came within 5 minutes of entry (partial exits never count — trimming isn't a flip)`);
@@ -1038,12 +1127,12 @@ function renderReport() {
     : '';
   const planHtml = `
     <p class="muted small">Clean-trade streak: ${r.cleanStreak} (best ${r.bestStreak})</p>
-    <p class="muted small">Stated a plan on ${r.plannedOpens} of ${r.trades} opens</p>` +
+    <p class="muted small">Came in with a plan (an exit plan, or "Following my plan") on ${r.plannedOpens} of ${r.trades} opens</p>` +
     (r.reasonSplit.length
       ? `<p class="muted small">Results by reason: ${r.reasonSplit.map((s) => `${esc(s.category)}: ${s.closed} closed, <span class="${s.pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(s.pnl)}</span>`).join(' · ')}</p>`
       : '') +
     (r.planVerdicts.judged
-      ? `<p class="muted small">Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} past target, ${r.planVerdicts.throughStop} through stop)</p>`
+      ? `<p class="muted small">Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} past target, ${r.planVerdicts.throughStop} through stop${r.planVerdicts.unstoppedLoss ? `, ${r.planVerdicts.unstoppedLoss} lost with no stop in the plan` : ''})</p>`
       : '') +
     (r.flipFlops.total
       ? `<p class="muted small">Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} full exits came within 5 minutes of entry (partial exits never count — trimming isn't a flip)</p>`
@@ -1127,11 +1216,16 @@ function updateSizeHint() {
     hint.textContent = `Paper cash available: ${fmtUsd(state.cash)}. Most planned trades risk a small slice of it.`;
     return;
   }
-  const pct = state.cash > 0 ? (size / state.cash) * 100 : 0;
+  // Same yardstick as the oversized flag: percent of the WHOLE account
+  // (cash + open positions), with the line drawn at the same 20%
+  // (audit catch, 2026-12-03: the hint used cash and warned at 50%,
+  // the flag used equity and fired at 20% — two rulers, one trade).
+  const equity = accountEquity();
+  const pct = equity > 0 ? (size / equity) * 100 : 0;
   hint.textContent = size > state.cash
     ? `⚠ That is more than your paper cash (${fmtUsd(state.cash)}).`
-    : `= ${pct.toFixed(1)}% of your paper cash (${fmtUsd(state.cash)} available).` +
-      (pct > 50 ? ' Over half your cash in one trade — is that the plan?' : '');
+    : `= ${pct.toFixed(1)}% of your whole account (${fmtUsd(equity)} — cash + open positions).` +
+      (pct > OVERSIZED_LINE * 100 ? ' Over the 20% oversized line: one trade that can sink the account.' : '');
   // With a size typed, the banner can also judge size-based flags
   // (sizing up after a loss) — still before the trade is confirmed.
   const coin = markets.find((m) => m.id === document.getElementById('f-coin-id').value);
@@ -1159,11 +1253,13 @@ function openTradeModal(coinId) {
 // ---------------- partial sells ----------------
 // The close modal sells a chosen percentage of the position — quick
 // presets (25/50/75/100) or a typed amount — so a trader can take
-// profit in pieces instead of one-clipping the whole bag. Default is
-// 100% (the whole position), the historical close behavior. Exit style
-// only became measurable once this existed: you can't judge how
-// someone sells until selling in pieces is actually possible.
-let sellPct = 100;
+// profit in pieces instead of one-clipping the whole bag. The box
+// OPENS on 50% — a trim — because the default shouldn't be the
+// irreversible choice; selling everything is one deliberate tap away
+// (audit catch, 2026-12-03). Exit style only became measurable once
+// this existed: you can't judge how someone sells until selling in
+// pieces is actually possible.
+let sellPct = 50;
 
 function setSellPct(pct, fromInput) {
   const v = Math.round(Number(pct) || 0);
@@ -1216,9 +1312,22 @@ function updateSellFlags() {
   showModalFlags(computeCloseFlags(p, now));
 }
 
+// A sell needs a live price for the coin being sold. Without one the
+// fill would be invented (at entry, at a stale quote, at a placeholder)
+// and the realized P&L would be fiction — so sells pause, with the
+// reason stated, until a live price is back. Buys were already blocked
+// on placeholder data; sells now get the same protection.
+function sellBlockReason(p) {
+  if (marketsStubbed) return 'Prices are placeholders right now (the live feed is unreachable), so sells are paused — a fill at a placeholder price would fake your P&L. Hit Refresh prices and try again.';
+  if (!markets.find((m) => m.id === p.coinId)) return `${p.name} isn't in the price list currently on screen (the Solana-ecosystem view carries only some tokens), so there is no live price to sell at. Switch the ecosystem view off or refresh, then sell.`;
+  return null;
+}
+
 function closePosition(positionId) {
   const p = state.positions.find((x) => x.id === positionId);
   if (!p) return;
+  const blocked = sellBlockReason(p);
+  if (blocked) { alert(blocked); return; }
   const { now, pnl } = positionValue(p);
   // Closing also goes through the log (the reason stays optional, as on opens).
   document.getElementById('f-coin-id').value = p.id; // position id in close mode
@@ -1228,7 +1337,7 @@ function closePosition(positionId) {
   document.getElementById('trade-submit').textContent = 'Confirm sale';
   document.getElementById('f-size-wrap').style.display = 'none';
   document.getElementById('f-sell-wrap').classList.remove('hidden');
-  setSellPct(100);
+  setSellPct(50);
   document.getElementById('f-size').value = Math.round(p.qty * p.entryPrice);
   form.querySelector('#f-reason').value = '';
   // The exit plan travels with the position into the sell box (audit
@@ -1260,6 +1369,9 @@ form.addEventListener('submit', (ev) => {
     if (sizeUsd > state.cash) { alert(`Not enough paper cash — you have ${fmtUsd(state.cash)}.`); return; }
     const flags = computeOpenFlags(coin, now, sizeUsd);
     const qty = sizeUsd / coin.current_price;
+    const spark = sparkPrices(coin);
+    const weekHigh = spark.length ? Math.max(...spark) : null;
+    const weekLow = spark.length ? Math.min(...spark) : null;
     // Buying a token you already hold ADDS to that position (audit
     // catch, 2026-12-03: a second buy used to open a duplicate row).
     // Quantity sums, the entry price blends to the weighted average,
@@ -1272,10 +1384,13 @@ form.addEventListener('submit', (ev) => {
       existing.qty += qty;
       if (reason) existing.reason = reason;
       if (exitPlan) existing.exitPlan = exitPlan;
+      if (weekHigh != null) { existing.weekHigh = weekHigh; existing.weekLow = weekLow; }
+      existing.lastPrice = coin.current_price;
     } else {
       state.positions.push({
         id: 'pos_' + now.toString(36) + Math.floor(Math.random() * 1e6).toString(36), coinId: coin.id, symbol: coin.symbol, name: coin.name,
         qty, entryPrice: coin.current_price, openedAt: now, reason, exitPlan, flags,
+        weekHigh, weekLow, lastPrice: coin.current_price, lastPriceAt: now,
       });
     }
     state.cash -= sizeUsd;
@@ -1283,6 +1398,8 @@ form.addEventListener('submit', (ev) => {
   } else {
     const p = state.positions.find((x) => x.id === document.getElementById('f-coin-id').value);
     if (!p) return;
+    const blocked = sellBlockReason(p); // prices may have moved/failed while the box was open
+    if (blocked) { alert(blocked); return; }
     const { now: priceNow } = positionValue(p);
     // Partial sell: sell sellPct% of the bag (100% = the whole position,
     // the historical close). The remainder stays open at the same entry.
@@ -1302,7 +1419,7 @@ form.addEventListener('submit', (ev) => {
     }
     // Judged against the plan as shown in the sell box (the field the
     // log entry below also carries) — one source, no disagreement.
-    const planVerdict = planVerdictFor(exitPlan, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0);
+    const planVerdict = planVerdictFor(exitPlan, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0, p.entryPrice);
     state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: closeFlags, planVerdict, sellPct: pctSold, openReasonCat: reasonCategory(p.reason) });
     if (pctSold >= 100) {
       state.positions = state.positions.filter((x) => x.id !== p.id);
@@ -1356,11 +1473,29 @@ document.getElementById('f-size').addEventListener('input', updateSizeHint);
 document.getElementById('trade-cancel').addEventListener('click', () => {
   modal.classList.add('hidden'); showModalFlags([]);
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+    modal.classList.add('hidden'); showModalFlags([]);
+  }
+});
 document.getElementById('refresh-btn').addEventListener('click', loadMarkets);
 document.getElementById('token-search').addEventListener('input', renderScreener);
 const screenerMoreBtn = document.getElementById('screener-more');
 if (screenerMoreBtn) screenerMoreBtn.addEventListener('click', showMoreScreener);
 document.getElementById('solana-toggle').addEventListener('change', loadMarkets);
+for (const [viewId, sort] of [['view-cap', 'cap'], ['view-gainers', 'gainers'], ['view-losers', 'losers']]) {
+  const viewBtn = document.getElementById(viewId);
+  if (!viewBtn) continue;
+  viewBtn.addEventListener('click', () => {
+    screenerSort = sort;
+    for (const otherId of ['view-cap', 'view-gainers', 'view-losers']) {
+      const o = document.getElementById(otherId);
+      if (o) o.classList.toggle('chip-on', otherId === viewId);
+    }
+    screenerShown = SCREENER_PAGE;
+    renderScreener();
+  });
+}
 document.getElementById('reset-btn').addEventListener('click', () => {
   if (!confirm('Reset the paper account and clear the decision log?')) return;
   state = defaultState(); save();
@@ -1371,6 +1506,111 @@ document.getElementById('reset-btn').addEventListener('click', () => {
 // Integration point: any injected Solana provider (Phantom, Solflare, Backpack)
 // exposed as window.solana / window.phantom.solana. Connect + sign-message
 // proves wallet ownership without any transaction or real funds.
+// ---------------- ed25519 verification ----------------
+// The wallet's signature is CHECKED, not just collected (audit catch,
+// 2026-12-03: the app used to say "verified" without verifying
+// anything). Pure-JS ed25519 verification (RFC 8032) over BigInt —
+// no dependencies. The hash is SHA-512 via WebCrypto (secure contexts
+// only; without it, verification reports "unavailable" and the wallet
+// is not treated as verified).
+const ED_P = (1n << 255n) - 19n;
+const ED_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+const edMod = (a) => ((a % ED_P) + ED_P) % ED_P;
+function edPow(a, e) { let r = 1n; a = edMod(a); while (e > 0n) { if (e & 1n) r = edMod(r * a); a = edMod(a * a); e >>= 1n; } return r; }
+const edInv = (a) => edPow(a, ED_P - 2n);
+const ED_D = edMod(-121665n * edInv(121666n));
+const ED_I = edPow(2n, (ED_P - 1n) / 4n);
+function edRecoverX(y, signBit) {
+  const xx = edMod((y * y - 1n) * edInv(edMod(ED_D * y * y + 1n)));
+  let x = edPow(xx, (ED_P + 3n) / 8n);
+  if (edMod(x * x - xx) !== 0n) x = edMod(x * ED_I);
+  if (edMod(x * x - xx) !== 0n) return null;
+  if (Number(x & 1n) !== signBit) x = ED_P - x;
+  return x;
+}
+function edPointFromBytes(bytes) {
+  if (!bytes || bytes.length !== 32) return null;
+  let y = 0n;
+  for (let i = 31; i >= 0; i--) y = (y << 8n) | BigInt(bytes[i]);
+  const signBit = Number(y >> 255n);
+  y &= (1n << 255n) - 1n;
+  if (y >= ED_P) return null;
+  const x = edRecoverX(y, signBit);
+  if (x == null) return null;
+  return [x, y, 1n, edMod(x * y)]; // extended coordinates [X, Y, Z, T]
+}
+function edAdd(P, Q) {
+  const A = edMod((P[1] - P[0]) * (Q[1] - Q[0]));
+  const B = edMod((P[1] + P[0]) * (Q[1] + Q[0]));
+  const C = edMod(2n * P[3] * Q[3] * ED_D);
+  const D = edMod(2n * P[2] * Q[2]);
+  const E = edMod(B - A), F = edMod(D - C), G = edMod(D + C), H = edMod(B + A);
+  return [edMod(E * F), edMod(G * H), edMod(F * G), edMod(E * H)];
+}
+function edMul(P, e) {
+  let Q = [0n, 1n, 1n, 0n];
+  let cur = P;
+  let bits = e;
+  while (bits > 0n) { if (bits & 1n) Q = edAdd(Q, cur); cur = edAdd(cur, cur); bits >>= 1n; }
+  return Q;
+}
+const ED_BASE = (() => {
+  const y = edMod(4n * edInv(5n));
+  const x = edRecoverX(y, 0);
+  return [x, y, 1n, edMod(x * y)];
+})();
+const leBytesToBigInt = (bytes) => {
+  let n = 0n;
+  for (let i = bytes.length - 1; i >= 0; i--) n = (n << 8n) | BigInt(bytes[i]);
+  return n;
+};
+const B58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function base58Decode(str) {
+  let n = 0n;
+  for (const ch of String(str)) {
+    const i = B58_ALPHABET.indexOf(ch);
+    if (i < 0) return null;
+    n = n * 58n + BigInt(i);
+  }
+  let hex = n.toString(16);
+  if (hex.length % 2) hex = '0' + hex;
+  const body = [];
+  if (n !== 0n) for (let i = 0; i < hex.length; i += 2) body.push(parseInt(hex.slice(i, i + 2), 16));
+  let zeros = 0;
+  while (zeros < String(str).length && String(str)[zeros] === '1') zeros++;
+  return new Uint8Array([...new Array(zeros).fill(0), ...body]);
+}
+async function sha512Int(parts) {
+  const subtle = (typeof crypto !== 'undefined' && crypto.subtle) ? crypto.subtle : null;
+  if (!subtle) return null;
+  const total = parts.reduce((s, p) => s + p.length, 0);
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { buf.set(p, off); off += p.length; }
+  const digest = new Uint8Array(await subtle.digest('SHA-512', buf));
+  return leBytesToBigInt(digest) % ED_L;
+}
+// Returns true (verified), false (checked, invalid), or null (could
+// not check — no WebCrypto in this context).
+async function verifyWalletSignature(pubkeyBase58, messageBytes, signatureBytes) {
+  try {
+    const pub = base58Decode(pubkeyBase58);
+    const sig = signatureBytes instanceof Uint8Array ? signatureBytes : new Uint8Array(signatureBytes || []);
+    if (!pub || pub.length !== 32 || sig.length !== 64) return false;
+    const A = edPointFromBytes(pub);
+    const R = edPointFromBytes(sig.slice(0, 32));
+    if (!A || !R) return false;
+    const S = leBytesToBigInt(sig.slice(32));
+    if (S >= ED_L) return false;
+    const h = await sha512Int([sig.slice(0, 32), pub, messageBytes]);
+    if (h == null) return null;
+    const left = edMul(ED_BASE, S);
+    const right = edAdd(R, edMul(A, h));
+    return edMod(left[0] * right[2] - right[0] * left[2]) === 0n &&
+           edMod(left[1] * right[2] - right[1] * left[2]) === 0n;
+  } catch { return false; }
+}
+
 function getSolanaProvider() {
   if (window.phantom && window.phantom.solana) return window.phantom.solana;
   if (window.solana) return window.solana;
@@ -1431,6 +1671,18 @@ walletBtn.addEventListener('click', async () => {
     const message = `UvU Trades login proof\nWallet: ${pubkey}\nTime: ${new Date().toISOString()}`;
     const encoded = new TextEncoder().encode(message);
     const { signature } = await provider.signMessage(encoded, 'utf8');
+    // Verify before believing: the signature must check out against
+    // the wallet's own public key, or nothing is "verified" and no
+    // account switches.
+    const verdict = await verifyWalletSignature(pubkey, encoded, signature);
+    if (verdict === false) {
+      walletStatus.textContent = `Connected: ${shortKey}, but the signature did NOT verify against this wallet — not verified, and no account was switched.`;
+      return;
+    }
+    if (verdict === null) {
+      walletStatus.textContent = `Connected: ${shortKey}. This browser context can't run the signature check (WebCrypto unavailable), so the wallet is not treated as verified and no account was switched.`;
+      return;
+    }
     const sigPreview = Array.from(signature.slice(0, 8)).map((b) => b.toString(16).padStart(2, '0')).join('');
     // Verified — the wallet becomes the identity and its own paper
     // account loads (saved under its address; the guest account is
@@ -1448,14 +1700,35 @@ walletBtn.addEventListener('click', async () => {
   }
 });
 
+// ---------------- Solana network (live on-chain data) ----------------
+// Slot, epoch and throughput from the Solana RPC, proxied by our
+// server. This is the chain showing up in the product as data, not
+// just as a login button. Silent when the RPC is unreachable — no
+// placeholder numbers, ever.
+async function loadSolana() {
+  try {
+    const res = await fetch('/api/solana');
+    if (!res.ok) return;
+    const d = await res.json();
+    if (!d || d.slot == null) return;
+    const el = document.getElementById('solana-strip');
+    if (!el) return;
+    el.textContent = `Solana mainnet · Slot ${Number(d.slot).toLocaleString('en-US')} · Epoch ${d.epoch}` +
+      (d.tps != null ? ` · ~${Math.round(d.tps).toLocaleString('en-US')} TPS` : '') +
+      ' — live from the Solana RPC';
+    el.classList.remove('hidden');
+  } catch { /* chain data is a bonus; silence on failure */ }
+}
+
 // ---------------- boot ----------------
 loadMarkets();
 loadCooking();
+loadSolana();
 renderLog();
 
 // Auto-refresh prices every 60s (matches the server's 60s cache, so it costs
 // no extra CoinGecko calls; the cooking endpoint caches server-side for 5
 // minutes). Pauses while the tab is hidden; the in-flight guards inside
 // loadMarkets / loadCooking keep a slow load from stacking.
-setInterval(() => { if (!document.hidden) { loadMarkets(); loadCooking(); } }, 60_000);
+setInterval(() => { if (!document.hidden) { loadMarkets(); loadCooking(); loadSolana(); } }, 60_000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadMarkets(); loadCooking(); } });
