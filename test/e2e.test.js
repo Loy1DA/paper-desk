@@ -1368,6 +1368,10 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run16("planVerdictFor('cut 10% of my bag', -0.15, 100)") === null &&
     run16("planVerdictFor('cut 10% of this holding', -0.15, 100)") === null &&
     run16("planVerdictFor('I will cut the position by 10%', -0.15, 100)") === null);
+  check('…and with no article at all, plus the reduce shapes (round 6)',
+    run16("planVerdictFor('Cut 10% of position', -0.15, 100)") === null &&
+    run16("planVerdictFor('Reduce the position by 10%', 0.15, 100)") === null &&
+    run16("planVerdictFor('Reduced my bag by 10%', -0.15, 100)") === null);
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
@@ -1465,6 +1469,27 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await click3;
   check('a later confirm still works (the lock is not left set)',
     run20("state.log.filter(e => e.type === 'open').length") === 2);
+
+  // ---- audit round 6: the no-price note prints once ----
+  const t21 = buildContext();
+  const g21 = t21.getEl, run21 = t21.run;
+  let listHasGhost = true;
+  t21.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: listHasGhost ? [coin('ghost', 'Ghost', 'ghx', 100, 0)] : [] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run21('loadMarkets()');
+  run21("openTradeModal('ghost')");
+  g21('f-size').value = '500'; g21('f-reason').value = ''; g21('f-exit').value = '';
+  await g21('trade-form')._handlers.submit({ preventDefault() {} });
+  listHasGhost = false; // the coin leaves every list and the by-id fetch finds nothing
+  await run21('loadMarkets()');
+  run21('priceBook = {}'); // no price anywhere: not in a list, not in the book,
+  run21('state.positions[0].lastPrice = null'); // and none remembered on the position
+  run21('renderPositions()');
+  check('a position with no price seen yet shows the at-cost note exactly once',
+    (g21('positions-note').textContent.match(/no price seen yet/g) || []).length === 1 &&
+    g21('positions-note').textContent.includes('counted in equity at cost'));
 
   // (e) wallet session: remembered at verify, restored on boot, cleared on disconnect
   const t18 = buildContext();
