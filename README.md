@@ -7,20 +7,33 @@ Pick tokens from a live CoinGecko-powered screener and open paper positions
 with a paper balance. Every trade lands in a decision log — but **your habits
 are measured from what you do, not what you say**. The log watches your
 behavior — timing, sizing, and how long you hold winners versus losers — and
-pushes back in plain sight, before you confirm. Eight flags are computed
+pushes back in plain sight, before you confirm. Nine flags are computed
 from behavior alone: revenge trades (re-entering a token right after a
-losing exit), FOMO-style rapid re-entries, chasing green (buying a token
-already up >8% in 24h), sizing up after a close — in the red (doubling
-down) or in profit (house money is still your money) — buying the top
-(within 2% of the token's 7-day high), averaging down into an underwater
-position, herd buys (purchasing a token that is trending right now), and
-selling the bottom (exiting within 2% of the 7-day low). Two aggregate patterns watch
-the whole history: the disposition effect (winners cut much faster than
-losers are let run) and the tilt window (a burst of trades in the half
-hour after a losing close). The Habit Report (below) totals it all into a
-**Habit Score** out of 100, with every deduction printed next to it. A reason is welcome
-— one tap on a chip, or a sentence of your own — but it is never required,
-and no flag ever depends on it.
+losing exit), rapid re-entries (buying back a token minutes after
+closing it), chasing green (buying a token whose 24h move beats
+Bitcoin's by >8 points — the excess over the market, not the weather),
+sizing up after a close — in the red (doubling down) or in profit
+(house money is still your money) — buying the top (within 2% of the
+token's 7-day high), averaging down into an underwater position, herd
+buys (purchasing a token that is trending right now), selling the
+bottom (exiting within 2% of the 7-day low), and oversized positions
+(one trade over 20% of the whole account, the one scaled deduction).
+Every flag prints the numbers that fired it. Four aggregate patterns
+watch the whole history: the disposition effect (winners cut much
+faster than losers are let run), the tilt window (a burst of trades in
+the half hour after a losing close), martingale escalation (each loss
+answered with a bigger trade), and the pace break (a burst far faster
+than your own usual pace). The Habit Report (below) totals it into a
+**Habit Score** out of 100 over your **last 20 opens** — older trades
+age out, so the grade can always be won back — with every deduction
+printed next to it, plus a **You vs You** delta: your recent opens
+scored against the ones right before them. P&L is displayed in full —
+win rate, realized P&L, payoff ratio — and never scored: the grade
+judges decisions, not outcomes. The report also measures plan fidelity
+(how often you stated a plan, your results split by stated reason, and
+whether exits landed inside the exit plan you wrote) — printed, never
+scored. A reason is welcome — one tap on a chip, or a sentence of your
+own — but it is never required, and no flag ever depends on it.
 
 No real funds, no real trades — the discipline is the product.
 
@@ -139,17 +152,21 @@ This entry was built entirely during the hackathon window (from 1 Dec):
 
 - The UvU Trades web app itself (this repo): CoinGecko-powered screener,
   paper-position engine, decision-log trade flow, and the behavior-measured
-  habit engine — eight per-trade flags (revenge trade, rapid re-entry,
+  habit engine — nine per-trade flags (revenge trade, rapid re-entry,
   chasing green, sizing up after a win or a loss, bought the top,
-  averaging down, herd check, sold the bottom) plus two aggregate
-  patterns (the disposition effect and the tilt window) — none of which
-  existed before 1 Dec.
+  averaging down, herd check, sold the bottom, oversized position) plus
+  four aggregate patterns (the disposition effect, the tilt window,
+  martingale escalation, the pace break) — none of which existed before
+  1 Dec.
 - The **Habit Report**: a payoff card under the decision log that totals the
   whole history — trades, win rate, realized P&L, habit flags by type, the
   payoff ratio (average win over average loss), turnover against the
-  starting account, clean (flag-free) trades, the trade mix, both patterns,
-  and a **Habit Score** out of 100 built from published per-flag deductions
-  and printed with its full deduction list — with a one-click copyable
+  starting account, clean (flag-free) trades and the current clean-trade
+  streak, the trade mix, plan-fidelity lines (plan coverage, results by
+  stated reason, exit-plan verdicts, quick flips), all four patterns, and
+  a **Habit Score** out of 100 over the last 20 opens, built from published
+  per-flag deductions and printed with its full deduction list, plus the
+  You vs You delta against the previous opens — with a one-click copyable
   plain-text summary.
 - The What's Cooking panel: CoinGecko trending narratives with
   snapshot-diffed freshness labels, folded into the same app.
