@@ -999,9 +999,15 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // (the words before it).
       const beforeTxt = text.slice(Math.max(0, m.index - 32), m.index).toLowerCase();
       const afterTxt = text.slice(re.lastIndex, re.lastIndex + 28).toLowerCase();
-      const isPortion =
+      // …UNLESS the words before the number mark a price move: "stop
+      // if down 10% of the position" is a stop that happens to name
+      // the bag, and "take profit at 20% of the position" is a
+      // target (audit round 7). A portion is only a portion when no
+      // price-move word is doing the talking.
+      const priceMove = /(down|drop|stop|loss|lose|target|profit)/.test(ctx);
+      const isPortion = !priceMove && (
         /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt) ||
-        /(cut|trim|sell|sold|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt);
+        /(cut|trim|sell|sold|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt));
       if (isPortion) continue;
       let frac = value / 100;
       if (frac > 0 && /(down|drop|stop|cut|loss|lose)/.test(ctx)) frac = -frac;
