@@ -88,7 +88,18 @@ price come from it:
   The screener universe is the **top 100** tokens by market cap (a single
   CoinGecko page), rendered 25 rows at a time with a "Show more" button so
   the rest of the page stays a short scroll away; the screener's search
-  box filters that loaded set client-side by name or symbol.
+  box filters that loaded set client-side by name or symbol — and also
+  queries CoinGecko's own `GET /search` index (proxied at `/api/search`),
+  so tokens **past the top 100** can be found and paper-bought; their
+  prices load by id through the same `/api/markets` proxy (`ids=`).
+- **Price book:** every successful load writes its prices into a
+  per-coin price book, separate from whichever list the screener is
+  showing. Held coins missing from the current view are re-priced by id
+  after each load, so a position keeps a fresh, sellable price in any
+  view — and a failed refresh keeps the last good list instead of
+  erasing it. Positions are valued from the book (Now, unrealized P&L
+  and equity all read it), and a sale pauses only when a position's
+  price goes stale with no live price reachable.
 - **Solana focus:** the "Solana ecosystem only" toggle re-queries the same
   endpoint with `category=solana-ecosystem`.
 - **What it drives:** the screener table (price, 24h change, 24h volume,
@@ -152,12 +163,16 @@ for and how fresh that attention is — never that anything is worth buying.
 - **Live on-chain data:** the header carries a Solana mainnet strip —
   current slot, epoch, and throughput from the Solana RPC (proxied and
   cached by the server at `/api/solana`). It goes silent rather than
-  showing placeholder numbers when the RPC is unreachable.
+  showing placeholder numbers when the RPC is unreachable. The current
+  slot also **stamps every logged trade** (with the verified wallet when
+  one is connected), in the on-screen log and in both exports — the chain
+  and the wallet live inside the decision log, not just the header.
 - **The wallet is the identity:** once verified, the wallet's own paper
-  account loads — each wallet address gets its own account, saved in the
-  browser under its address. Disconnecting returns to the guest account,
-  untouched. Connecting visibly does something: your account follows
-  your wallet.
+  account loads — each wallet gets its own account, saved in this
+  browser for this wallet (nothing is stored on Solana). Disconnecting
+  returns to the guest account, untouched. The pubkey is remembered in
+  the browser, so a refresh restores the session without re-signing.
+  Connecting visibly does something: your account follows your wallet.
 - **Roadmap:** the verified wallet becomes the identity for a future
   on-chain-attested decision log (log hashes anchored on Solana) and for
   linking paper-season results to a wallet.

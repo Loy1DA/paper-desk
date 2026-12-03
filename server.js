@@ -49,7 +49,7 @@ const CACHE_MS = 60_000; // respect public rate limits
 const CG_PAGE_SIZE = 100; // CoinGecko's /coins/markets per-page maximum
 const MAX_MARKETS = 100;  // widest universe /api/markets will serve (top 100 = one CoinGecko page)
 
-async function fetchMarketsPage({ category, page, pageSize }) {
+async function fetchMarketsPage({ category, page, pageSize, ids }) {
   const params = new URLSearchParams({
     vs_currency: 'usd',
     order: 'market_cap_desc',
@@ -59,6 +59,7 @@ async function fetchMarketsPage({ category, page, pageSize }) {
     price_change_percentage: '24h',
   });
   if (category) params.set('category', category); // e.g. "solana-ecosystem"
+  if (ids) params.set('ids', ids); // specific coins, e.g. held positions / search picks
 
   const headers = { accept: 'application/json' };
   if (API_KEY) {
@@ -72,7 +73,21 @@ async function fetchMarketsPage({ category, page, pageSize }) {
   return data;
 }
 
-async function fetchMarkets({ category, perPage }) {
+async function fetchMarkets({ category, perPage, ids }) {
+  // By-id lookups (held coins missing from the list on screen, search
+  // picks) bypass the list cache and ask CoinGecko for exactly those
+  // coins, so a position can be priced — and sold — even when the
+  // screener isn't showing it.
+  if (ids && ids.length) {
+    const rows = await fetchMarketsPage({ ids: ids.join(','), page: 1, pageSize: Math.max(ids.length, 1) });
+    return {
+      stubbed: false,
+      source: API_KEY ? `CoinGecko API (${API_PLAN} key)` : 'CoinGecko API (keyless public)',
+      fetchedAt: new Date().toISOString(),
+      markets: rows,
+      benchmarkBtcChange24h: await btcBenchmark(rows),
+    };
+  }
   const cacheKey = `${category}|${perPage}`;
   if (cache.payload && cache.key === cacheKey && Date.now() - cache.at < CACHE_MS) {
     return { ...cache.payload, cached: true };
@@ -144,6 +159,25 @@ async function btcBenchmark(merged) {
     if (v != null) btcBenchmarkCache = { at: Date.now(), value: v };
   } catch { /* keep the last known benchmark (or null) */ }
   return btcBenchmarkCache.value;
+}
+
+// ---------- CoinGecko search (the long tail past the top 100) ----------
+let searchCache = { at: 0, key: '', payload: null };
+async function fetchSearch(q) {
+  if (searchCache.payload && searchCache.key === q && Date.now() - searchCache.at < CACHE_MS) {
+    return { ...searchCache.payload, cached: true };
+  }
+  const headers = { accept: 'application/json' };
+  if (API_KEY) headers[API_PLAN === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key'] = API_KEY;
+  const res = await fetch(`${CG_BASE}/search?query=${encodeURIComponent(q)}`, { headers });
+  if (!res.ok) throw new Error(`CoinGecko responded ${res.status}`);
+  const j = await res.json();
+  const results = (Array.isArray(j.coins) ? j.coins : []).slice(0, 10).map((c) => ({
+    id: c.id, name: c.name, symbol: c.symbol, market_cap_rank: c.market_cap_rank ?? null,
+  }));
+  const payload = { results };
+  searchCache = { at: Date.now(), key: q, payload };
+  return payload;
 }
 
 // ---------- Solana network: live on-chain data ----------
@@ -422,11 +456,28 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/api/search') {
+    // CoinGecko's own search — how the screener reaches past the
+    // loaded top 100 into the actual long tail.
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 64);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (q.length < 2) return res.end(JSON.stringify({ results: [] }));
+    try {
+      const payload = await fetchSearch(q);
+      return res.end(JSON.stringify(payload));
+    } catch (err) {
+      console.warn(`[api] CoinGecko search failed (${err.message})`);
+      return res.end(JSON.stringify({ results: [] }));
+    }
+  }
+
   if (url.pathname === '/api/markets') {
     const category = url.searchParams.get('category') || '';
+    const idsParam = (url.searchParams.get('ids') || '')
+      .split(',').map((s) => s.trim().toLowerCase()).filter((s) => /^[a-z0-9-]+$/.test(s)).slice(0, 25);
     const perPage = Math.min(Math.max(parseInt(url.searchParams.get('per_page') || '50', 10) || 50, 1), MAX_MARKETS);
     try {
-      const payload = await fetchMarkets({ category, perPage });
+      const payload = await fetchMarkets({ category, perPage, ids: idsParam.length ? idsParam : null });
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(payload));
     } catch (err) {
