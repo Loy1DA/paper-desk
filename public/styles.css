@@ -93,6 +93,6 @@ footer { border-top: 1px solid var(--line); padding: 1rem 1.5rem 2rem; color: va
 }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 
-/* What's Cooking lives inside the screener panel, above the token list */
-.cooking-in-screener { border-top: 1px solid var(--line, #2a2f3a); margin-top: 0.5rem; padding-top: 0.5rem; }
-.cooking-in-screener h3 { margin: 0; }
+/* What's Cooking: a collapsed panel under the decision log */
+.cooking-details summary { cursor: pointer; font-size: 1.05rem; padding: 0.15rem 0; }
+.cooking-details[open] summary { margin-bottom: 0.5rem; }
