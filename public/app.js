@@ -621,7 +621,6 @@ function renderPositions() {
     if (freshOffList) parts.push(`${freshOffList} position${freshOffList === 1 ? '' : 's'} not in the list on screen — showing the last known price; sells stay open while that price is fresh.`);
     if (tooOld) parts.push(`${tooOld} position${tooOld === 1 ? '' : 's'} showing the last known price — too old to sell on; sells are paused until a live price lands.`);
     if (missingN) parts.push(`${missingN} position${missingN === 1 ? '' : 's'} with no price seen yet — counted in equity at cost until a price lands.`);
-    if (missingN) parts.push(`${missingN} position${missingN === 1 ? '' : 's'} with no price seen yet — counted in equity at cost until a price lands.`);
     note.textContent = parts.join(' ');
   }
   body.querySelectorAll('[data-close]').forEach((btn) =>
@@ -1001,8 +1000,8 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       const beforeTxt = text.slice(Math.max(0, m.index - 32), m.index).toLowerCase();
       const afterTxt = text.slice(re.lastIndex, re.lastIndex + 28).toLowerCase();
       const isPortion =
-        /^\s*of (the|my|this) (position|bag|holding)\b/.test(afterTxt) ||
-        /(cut|trim|sell|sold)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt);
+        /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt) ||
+        /(cut|trim|sell|sold|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt);
       if (isPortion) continue;
       let frac = value / 100;
       if (frac > 0 && /(down|drop|stop|cut|loss|lose)/.test(ctx)) frac = -frac;
