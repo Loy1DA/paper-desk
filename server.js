@@ -208,10 +208,20 @@ function buildSpecials(trending, gainersById, prev, streaks) {
       : freshness === "Everybody's already eating"
         ? ' By now it is the headline, not the rumour.'
         : ` It has been trending ${streak} day${streak === 1 ? '' : 's'} running.`;
+    const count = c.coins_count != null ? c.coins_count : 'several';
+    // The lead must agree with the freshness label: a first sighting is
+    // a new shelf, not a crowded one. (Audit catch, 2026-12-03: the old
+    // text called every shelf "getting crowded", then contradicted
+    // itself with "it only just appeared" on first sightings.)
+    const lead = freshness === 'Just smelling it'
+      ? `${c.name} is a new shelf on the board: ${count} coins in this group are showing up in searches`
+      : freshness === "Everybody's already eating"
+        ? `${c.name} is the shelf getting crowded: ${count} coins in this group keep showing up in searches`
+        : `${c.name} is filling up: ${count} coins in this group keep showing up in searches`;
     return {
       kind: 'category',
       name: `The ${c.name} Special`,
-      sentence: `${c.name} is the shelf getting crowded: ${c.coins_count != null ? c.coins_count : 'several'} coins in this group keep showing up in searches${move ? `, and the group as a whole is ${move}` : ''}.${tail}`,
+      sentence: `${lead}${move ? `, and the group as a whole is ${move}` : ''}.${tail}`,
       freshness,
       change24hPct: change != null ? change : null,
       _abs: Math.abs(change || 0),

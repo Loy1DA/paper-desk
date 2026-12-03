@@ -147,6 +147,11 @@ for and how fresh that attention is — never that anything is worth buying.
   human-readable login-proof message (wallet address + timestamp). No
   transaction is sent and no funds move — the signature verifies the user
   controls the wallet they connected with.
+- **The wallet is the identity:** once verified, the wallet's own paper
+  account loads — each wallet address gets its own account, saved in the
+  browser under its address. Disconnecting returns to the guest account,
+  untouched. Connecting visibly does something: your account follows
+  your wallet.
 - **Roadmap:** the verified wallet becomes the identity for a future
   on-chain-attested decision log (log hashes anchored on Solana) and for
   linking paper-season results to a wallet.
