@@ -145,8 +145,14 @@ for and how fresh that attention is — never that anything is worth buying.
   other Phantom-compatible wallets).
 - **Sign-message proof:** after connecting, the app asks the wallet to sign a
   human-readable login-proof message (wallet address + timestamp). No
-  transaction is sent and no funds move — the signature verifies the user
-  controls the wallet they connected with.
+  transaction is sent and no funds move — and the signature is actually
+  **verified in the browser** against the wallet's public key (ed25519,
+  RFC 8032, implemented dependency-free). A signature that doesn't check
+  out is not treated as verified, and no account switches.
+- **Live on-chain data:** the header carries a Solana mainnet strip —
+  current slot, epoch, and throughput from the Solana RPC (proxied and
+  cached by the server at `/api/solana`). It goes silent rather than
+  showing placeholder numbers when the RPC is unreachable.
 - **The wallet is the identity:** once verified, the wallet's own paper
   account loads — each wallet address gets its own account, saved in the
   browser under its address. Disconnecting returns to the guest account,

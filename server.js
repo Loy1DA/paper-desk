@@ -111,8 +111,70 @@ async function fetchMarkets({ category, perPage }) {
     source: API_KEY ? `CoinGecko API (${API_PLAN} key)` : 'CoinGecko API (keyless public)',
     fetchedAt: new Date().toISOString(),
     markets: merged.slice(0, perPage),
+    // The Bitcoin benchmark rides every payload so the client's
+    // market-relative rules judge against the same Bitcoin in every
+    // view — including the Solana-ecosystem list, which has no BTC.
+    benchmarkBtcChange24h: await btcBenchmark(merged),
   };
   cache = { at: Date.now(), key: cacheKey, payload };
+  return payload;
+}
+
+// Bitcoin's 24h change, tracked across fetches: learned free whenever
+// a fetched list contains BTC; otherwise fetched directly (one row),
+// cached for five minutes.
+let btcBenchmarkCache = { at: 0, value: null };
+async function btcBenchmark(merged) {
+  const row = (merged || []).find((m) => m.id === 'bitcoin');
+  if (row && row.price_change_percentage_24h != null) {
+    btcBenchmarkCache = { at: Date.now(), value: row.price_change_percentage_24h };
+    return btcBenchmarkCache.value;
+  }
+  if (btcBenchmarkCache.value != null && Date.now() - btcBenchmarkCache.at < 5 * 60 * 1000) {
+    return btcBenchmarkCache.value;
+  }
+  try {
+    const params = new URLSearchParams({ vs_currency: 'usd', ids: 'bitcoin', price_change_percentage: '24h' });
+    const headers = { accept: 'application/json' };
+    if (API_KEY) headers[API_PLAN === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key'] = API_KEY;
+    const res = await fetch(`${CG_BASE}/coins/markets?${params}`, { headers });
+    if (!res.ok) throw new Error(`CoinGecko responded ${res.status}`);
+    const rows = await res.json();
+    const v = Array.isArray(rows) && rows[0] ? rows[0].price_change_percentage_24h : null;
+    if (v != null) btcBenchmarkCache = { at: Date.now(), value: v };
+  } catch { /* keep the last known benchmark (or null) */ }
+  return btcBenchmarkCache.value;
+}
+
+// ---------- Solana network: live on-chain data ----------
+let solanaCache = { at: 0, payload: null };
+const SOLANA_RPC = 'https://api.mainnet-beta.solana.com';
+async function rpcCall(method, params) {
+  const res = await fetch(SOLANA_RPC, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  if (!res.ok) throw new Error(`Solana RPC responded ${res.status}`);
+  const j = await res.json();
+  if (j.error) throw new Error(j.error.message || 'Solana RPC error');
+  return j.result;
+}
+async function fetchSolana() {
+  if (solanaCache.payload && Date.now() - solanaCache.at < 30_000) {
+    return { ...solanaCache.payload, cached: true };
+  }
+  const [slot, epochInfo, perf] = await Promise.all([
+    rpcCall('getSlot'),
+    rpcCall('getEpochInfo'),
+    rpcCall('getRecentPerformanceSamples', [1]).catch(() => null),
+  ]);
+  let tps = null;
+  if (Array.isArray(perf) && perf[0] && perf[0].samplePeriodSecs > 0) {
+    tps = perf[0].numTransactions / perf[0].samplePeriodSecs;
+  }
+  const payload = { slot, epoch: epochInfo && epochInfo.epoch, tps, fetchedAt: new Date().toISOString() };
+  solanaCache = { at: Date.now(), payload };
   return payload;
 }
 
@@ -344,6 +406,20 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ ok: true, apiKeyConfigured: Boolean(API_KEY), plan: API_PLAN }));
+  }
+
+  if (url.pathname === '/api/solana') {
+    // Live on-chain data (slot, epoch, throughput) from the public
+    // Solana RPC — the chain as product data, not just a login button.
+    try {
+      const payload = await fetchSolana();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(payload));
+    } catch (err) {
+      console.warn(`[api] Solana RPC failed (${err.message})`);
+      res.writeHead(502, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Solana RPC unreachable' }));
+    }
   }
 
   if (url.pathname === '/api/markets') {
