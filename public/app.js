@@ -411,7 +411,7 @@ function renderPositions() {
       <td>${fmtPrice(p.entryPrice)}</td>
       <td>${fmtPrice(now)}</td>
       <td class="${pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(pnl)} (${fmtPct(pnlPct)})</td>
-      <td><button class="btn btn-small" data-close="${p.id}">Close</button></td>
+      <td><button class="btn btn-small" data-close="${p.id}">Sell</button></td>
     </tr>`;
   }).join('');
   body.querySelectorAll('[data-close]').forEach((btn) =>
@@ -637,7 +637,7 @@ function renderLog() {
         <span><strong>${e.type === 'open' ? 'OPEN' : 'CLOSE'} ${esc(e.symbol.toUpperCase())}</strong>
         ${(e.flags || []).map((f) => `<span class="flag" title="${esc(f)}">flag</span>`).join('')}</span>
         <span class="muted">${new Date(e.ts).toLocaleString()} · ${fmtUsd(e.sizeUsd, 0)} @ ${fmtPrice(e.price)}
-        ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(e.pnl)}</span>` : ''}</span>
+        ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(e.pnl)}</span>${e.sellPct && e.sellPct < 100 ? ` · sold ${e.sellPct}%` : ''}` : ''}</span>
       </div>
       <p><strong>Reason:</strong> ${esc(e.reason) || '—'}</p>
       <p><strong>Exit plan:</strong> ${esc(e.exitPlan) || '—'}</p>
@@ -862,7 +862,10 @@ function habitReport() {
     } else if (e.type === 'close') {
       const q = unmatched.get(e.symbol) || [];
       const open = q.length ? q.shift() : null;
-      const cat = open ? reasonCategory(open.reason) : 'unlabelled';
+      // Closes stamped at submit time carry the exact category of the
+      // position they sold from (partial sells make one open back
+      // several closes, which FIFO alone would misattribute).
+      const cat = e.openReasonCat || (open ? reasonCategory(open.reason) : 'unlabelled');
       const cur = splitMap.get(cat) || { category: cat, closed: 0, pnl: 0 };
       cur.closed++;
       cur.pnl += e.pnl || 0;
@@ -881,6 +884,18 @@ function habitReport() {
   const flipFlops = {
     count: timedCloses.filter((e) => e.holdMs < 5 * 60 * 1000).length,
     total: timedCloses.length,
+  };
+  // Exit style — measurable only because partial sells exist: of the
+  // exits taken in profit, how many banked a piece and let the rest run
+  // vs one-clipped the whole bag. Reported, never scored — a full exit
+  // at a stated target is good trading, and the plan verdicts above
+  // already judge exits against the trader's own plan. (Closes logged
+  // before partial sells existed carry no sellPct and count as full,
+  // which is what they were.)
+  const winExits = closes.filter((e) => e.pnl > 0);
+  const exitStyle = {
+    winExits: winExits.length,
+    partialWins: winExits.filter((e) => e.sellPct && e.sellPct < 100).length,
   };
 
   return {
@@ -902,6 +917,7 @@ function habitReport() {
     reasonSplit,
     planVerdicts,
     flipFlops,
+    exitStyle,
     mix: tradeMixText(),
     disposition,
     tilt,
@@ -943,6 +959,9 @@ function reportToText() {
   }
   if (r.flipFlops.total) {
     lines.push(`Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} exits came within 5 minutes of entry`);
+  }
+  if (r.exitStyle.winExits) {
+    lines.push(`Exit style: ${r.exitStyle.partialWins} of ${r.exitStyle.winExits} winning exits were partial (banked a piece, let the rest run); ${r.exitStyle.winExits - r.exitStyle.partialWins} sold the whole bag`);
   }
   if (r.disposition) lines.push(r.disposition);
   if (r.tilt) lines.push(r.tilt);
@@ -989,6 +1008,9 @@ function renderReport() {
       : '') +
     (r.flipFlops.total
       ? `<p class="muted small">Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} exits came within 5 minutes of entry</p>`
+      : '') +
+    (r.exitStyle.winExits
+      ? `<p class="muted small">Exit style: ${r.exitStyle.partialWins} of ${r.exitStyle.winExits} winning exits were partial — banked a piece and let the rest run; ${r.exitStyle.winExits - r.exitStyle.partialWins} sold the whole bag</p>`
       : '');
   el.innerHTML = `
     <div class="report-stats">
@@ -1082,10 +1104,61 @@ function openTradeModal(coinId) {
   document.getElementById('trade-title').textContent = `Paper buy — ${coin.name}`;
   document.getElementById('trade-submit').textContent = 'Confirm paper buy';
   document.getElementById('f-size-wrap').style.display = '';
+  document.getElementById('f-sell-wrap').classList.add('hidden');
   updateSizeHint();
   // Surface habit flags BEFORE the trade can be confirmed — that's the point.
   showFlagBanner(computeOpenFlags(coin, Date.now()));
   modal.classList.remove('hidden');
+}
+
+// ---------------- partial sells ----------------
+// The close modal sells a chosen percentage of the position — quick
+// presets (25/50/75/100) or a typed amount — so a trader can take
+// profit in pieces instead of one-clipping the whole bag. Default is
+// 100% (the whole position), the historical close behavior. Exit style
+// only became measurable once this existed: you can't judge how
+// someone sells until selling in pieces is actually possible.
+let sellPct = 100;
+
+function setSellPct(pct, fromInput) {
+  const v = Math.round(Number(pct) || 0);
+  if (!(v > 0)) return;
+  sellPct = Math.min(100, v);
+  const input = document.getElementById('f-sell-pct');
+  if (input && !fromInput) input.value = String(sellPct);
+  form.querySelectorAll('.sell-pct').forEach((b) =>
+    b.classList.toggle('chip-on', Number(b.dataset.pct) === sellPct));
+  updateSellSummary();
+}
+
+function currentClosePosition() {
+  if (document.getElementById('f-side').value !== 'close') return null;
+  return state.positions.find((x) => x.id === document.getElementById('f-coin-id').value) || null;
+}
+
+function updateSellSummary() {
+  const el = document.getElementById('f-sell-summary');
+  if (!el) return;
+  const p = currentClosePosition();
+  if (!p) { el.textContent = ''; return; }
+  const { now } = positionValue(p);
+  const qtyFmt = (q) => q.toLocaleString('en-US', { maximumFractionDigits: 6 });
+  if (sellPct >= 100) {
+    el.textContent = `Selling the whole position: ${qtyFmt(p.qty)} ${p.symbol.toUpperCase()} ≈ ${fmtUsd(p.qty * now)}.`;
+  } else {
+    const sellQty = p.qty * (sellPct / 100);
+    el.textContent = `Selling ${sellPct}%: ${qtyFmt(sellQty)} ${p.symbol.toUpperCase()} ≈ ${fmtUsd(sellQty * now)} — ${qtyFmt(p.qty - sellQty)} stays open.`;
+  }
+}
+
+form.querySelectorAll('.sell-pct').forEach((b) =>
+  b.addEventListener('click', () => setSellPct(Number(b.dataset.pct))));
+const sellPctInput = document.getElementById('f-sell-pct');
+if (sellPctInput) {
+  sellPctInput.addEventListener('input', () => {
+    const v = parseFloat(sellPctInput.value);
+    if (v > 0) setSellPct(v, true);
+  });
 }
 
 function closePosition(positionId) {
@@ -1096,9 +1169,11 @@ function closePosition(positionId) {
   document.getElementById('f-coin-id').value = p.id; // position id in close mode
   document.getElementById('f-side').value = 'close';
   document.getElementById('f-coin-label').value = `${p.name} (${p.symbol.toUpperCase()}) @ ${fmtPrice(now)} · P&L ${fmtUsd(pnl)}`;
-  document.getElementById('trade-title').textContent = `Close position — ${p.name}`;
-  document.getElementById('trade-submit').textContent = 'Confirm close';
+  document.getElementById('trade-title').textContent = `Sell — ${p.name}`;
+  document.getElementById('trade-submit').textContent = 'Confirm sale';
   document.getElementById('f-size-wrap').style.display = 'none';
+  document.getElementById('f-sell-wrap').classList.remove('hidden');
+  setSellPct(100);
   document.getElementById('f-size').value = Math.round(p.qty * p.entryPrice);
   form.querySelector('#f-reason').value = '';
   form.querySelector('#f-exit').value = '';
@@ -1134,16 +1209,25 @@ form.addEventListener('submit', (ev) => {
   } else {
     const p = state.positions.find((x) => x.id === document.getElementById('f-coin-id').value);
     if (!p) return;
-    const { now: priceNow, pnl } = positionValue(p);
-    const proceeds = p.qty * priceNow;
+    const { now: priceNow } = positionValue(p);
+    // Partial sell: sell sellPct% of the bag (100% = the whole position,
+    // the historical close). The remainder stays open at the same entry.
+    const pctSold = Math.min(100, Math.max(1, sellPct));
+    const sellQty = pctSold >= 100 ? p.qty : p.qty * (pctSold / 100);
+    const proceeds = sellQty * priceNow;
+    const pnl = (priceNow - p.entryPrice) * sellQty;
     const closeFlags = computeCloseFlags(p, priceNow);
     state.cash += proceeds;
     state.realized += pnl;
     state.lastCloseByCoin[p.coinId] = { ts: now, pnl };
-    state.lastClose = { ts: now, pnl, sizeUsd: p.qty * p.entryPrice }; // entry size, for the sizing-up check
-    const planVerdict = planVerdictFor(p.exitPlan, p.entryPrice ? pnl / (p.qty * p.entryPrice) : 0);
-    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: closeFlags, planVerdict });
-    state.positions = state.positions.filter((x) => x.id !== p.id);
+    state.lastClose = { ts: now, pnl, sizeUsd: sellQty * p.entryPrice }; // entry size of the part sold, for the sizing-up check
+    const planVerdict = planVerdictFor(p.exitPlan, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0);
+    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: closeFlags, planVerdict, sellPct: pctSold, openReasonCat: reasonCategory(p.reason) });
+    if (pctSold >= 100) {
+      state.positions = state.positions.filter((x) => x.id !== p.id);
+    } else {
+      p.qty -= sellQty;
+    }
   }
 
   state.lastTradeAt = now;
