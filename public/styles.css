@@ -92,3 +92,7 @@ footer { border-top: 1px solid var(--line); padding: 1rem 1.5rem 2rem; color: va
   border-radius: 8px; margin-top: 0.35rem;
 }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* What's Cooking lives inside the screener panel, above the token list */
+.cooking-in-screener { border-top: 1px solid var(--line, #2a2f3a); margin-top: 0.5rem; padding-top: 0.5rem; }
+.cooking-in-screener h3 { margin: 0; }
