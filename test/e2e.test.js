@@ -1388,6 +1388,13 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run16("planVerdictFor('Exit if up 20% of the position', 0.25, 100)") === 'past target' &&
     run16("planVerdictFor('sell if it rises 20% of the position', 0.25, 100)") === 'past target' &&
     run16("planVerdictFor('download 10% then hold', -0.15, 100)") === 'unstopped loss');
+  check('glue words are skipped and a bare "of the position" is a portion (round 9)',
+    run16("planVerdictFor('Stop loss at 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Sell if down by 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('down by 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('10% of the position', -0.15, 100)") === null &&
+    run16("planVerdictFor('exit 10% of the position', 0.15, 100)") === null &&
+    run16("planVerdictFor('scale out 10% of the position', 0.15, 100)") === null);
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
