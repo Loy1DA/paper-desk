@@ -52,13 +52,13 @@ function makeElement(id, registry) {
   return el;
 }
 
-function buildContext() {
+function buildContext(seed) {
   const registry = new Map();
   const getEl = (id) => {
     if (!registry.has(id)) registry.set(id, makeElement(id, registry));
     return registry.get(id);
   };
-  const storage = new Map();
+  const storage = new Map(Object.entries(seed || {}));
 
   let payload = { stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [] };
   let fetchImpl = async () => ({ ok: true, json: async () => payload });
@@ -66,7 +66,7 @@ function buildContext() {
   let timer = null;
   const sandbox = {
     console,
-    TextEncoder, URL, Blob, setTimeout,
+    TextEncoder, URL, Blob, setTimeout, clearTimeout,
     setInterval: (fn, ms) => { timer = { fn, ms }; return 1; },
     clearInterval: () => {},
     localStorage: {
@@ -257,10 +257,19 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('wallet without signMessage → connected, unverified note', status.textContent.includes('does not support message signing'));
 
   // ---- market-data error states ----
+  // A failed refresh with a good list on screen KEEPS the list and
+  // says the refresh failed (round 3) — it no longer empties the app.
   t.setFetch(async () => { throw new Error('network down'); });
   await run('loadMarkets()');
-  check('API failure → clean screener error', getEl('screener-body').innerHTML.includes('failed to load'));
-  check('API failure → stub banner visible', !getEl('stub-banner').classList.contains('hidden'));
+  check('failed refresh keeps the last good list and says so',
+    getEl('data-source').textContent.includes('Refresh failed') && getEl('screener-body').innerHTML.includes('Surge Token'));
+  // A first-ever failure (nothing to keep) shows the clean error row.
+  const tErr = buildContext();
+  await tick(); // let the boot load (empty list) finish first
+  tErr.setFetch(async () => { throw new Error('network down'); });
+  await tErr.run('loadMarkets()');
+  check('first-load failure → clean screener error', tErr.getEl('screener-body').innerHTML.includes('failed to load'));
+  check('first-load failure → stub banner visible', !tErr.getEl('stub-banner').classList.contains('hidden'));
 
   t.setFetch(async () => ({ ok: true, json: async () => ({ stubbed: true, stubReason: 'CoinGecko responded 429', source: 'STUB', fetchedAt: new Date().toISOString(), markets: [coin('solana', 'Solana', 'sol', 0, 0)] }) }));
   await run('loadMarkets()');
@@ -511,6 +520,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g4('f-exit').value = '';
     submit4();
     run4(`state.positions[state.positions.length - 1].openedAt = Date.now() - ${holdMin * 60000}`);
+    run4(`state.positions[state.positions.length - 1].lots.forEach(l => { l.ts = Date.now() - ${holdMin * 60000}; })`); // hold time is measured from the lots
     deltaPrice = exitPrice;
     await run4('loadMarkets()');
     const id = run4('state.positions[0].id');
@@ -659,6 +669,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g6('f-exit').value = '';
     submit6();
     run6(`state.positions[state.positions.length - 1].openedAt = Date.now() - ${holdMin * 60000}`);
+    run6(`state.positions[state.positions.length - 1].lots.forEach(l => { l.ts = Date.now() - ${holdMin * 60000}; })`); // hold time is measured from the lots
     delta2Price = exitPrice;
     await run6('loadMarkets()');
     const id = run6('state.positions[0].id');
@@ -1220,7 +1231,17 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g15('positions-body').innerHTML.includes('last known'));
   const pid15 = run15('state.positions[0].id');
   run15(`closePosition('${pid15}')`);
-  check('selling a coin with no live price is refused, position untouched',
+  check('with a FRESH book price the sell box opens even off-list (priced by id, not by the screener)',
+    !g15('trade-modal').classList.contains('hidden'));
+  g15('trade-cancel')._handlers.click();
+  // Age the book price past the freshness window; the by-id refresh
+  // still finds nothing (includeHeld stays false) → sells pause.
+  run15('priceBook.held.at = Date.now() - 10 * 60 * 1000');
+  run15('renderPositions()');
+  check('once the book price goes stale, the Sell button itself is disabled and says why',
+    g15('positions-body').innerHTML.includes('disabled') && g15('positions-body').innerHTML.includes('Sell — no live price'));
+  run15(`closePosition('${pid15}')`);
+  check('and the sell is refused outright, position untouched',
     run15('state.positions.length') === 1 && run15("state.log.filter(e => e.type === 'close').length") === 0);
   includeHeld = true;
   await run15('loadMarkets()');
@@ -1264,6 +1285,111 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run15b("openTradeModal('solo')");
   check('…but +20% against the same benchmark is chasing, in any view',
     g15b('modal-flags').innerHTML.includes('Chasing green'));
+
+  // ---- audit round 3 (Grok, 2026-12-03): price book, wallet session,
+  // lots, word-aware plan reader, long-tail search, slot stamps ----
+  // (a) the plan reader follows the words around the number
+  const t16 = buildContext();
+  const run16 = t16.run, g16 = t16.getEl;
+  check('"Exit if down 10%" is a stop even without a minus sign',
+    run16("planVerdictFor('Exit if down 10%', -0.12, 100)") === 'through stop');
+  check('"Risk $50, sell at $150" — the $50 is risk, not a price; only the target counts',
+    run16("planVerdictFor('Risk $50, sell at $150', -0.05, 100)") === 'unstopped loss');
+  check('…and the same plan pays out as past target at +60%',
+    run16("planVerdictFor('Risk $50, sell at $150', 0.6, 100)") === 'past target');
+  check('the round-3 stablecoins are blocked too (id and symbol)',
+    run16("isStablecoin({ id: 'ripple-usd', symbol: 'rlusd' })") === true &&
+    run16("isStablecoin({ id: 'whatever', symbol: 'usdtb' })") === true &&
+    run16("isStablecoin({ id: 'usual', symbol: 'usual' })") === false);
+
+  // (b) lots: a quick exit after a later add reads as quick
+  let lotPrice = 100;
+  t16.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('lotc', 'LotCoin', 'lot', lotPrice, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run16('loadMarkets()');
+  const submit16 = () => g16('trade-form')._handlers.submit({ preventDefault() {} });
+  run16("openTradeModal('lotc')");
+  g16('f-size').value = '50'; // small first lot: 0.5 LOT @ $100
+  g16('f-reason').value = ''; g16('f-exit').value = '';
+  submit16();
+  run16('state.positions[0].lots.forEach(l => { l.ts = Date.now() - 60 * 60000; })'); // first lot is an hour old
+  run16("openTradeModal('lotc')");
+  g16('f-size').value = '950'; // big add a moment ago: +9.5 LOT
+  g16('f-reason').value = ''; g16('f-exit').value = 'Add plan +5%';
+  submit16();
+  check('the add keeps the position\u2019s first exit plan (the add\u2019s plan lives on its log line)',
+    run16('state.positions[0].exitPlan') === '' &&
+    run16("state.log.filter(e => e.type === 'open')[1].exitPlan") === 'Add plan +5%');
+  check('the position now holds two lots', run16('state.positions[0].lots.length') === 2);
+  run16(`closePosition('${run16('state.positions[0].id')}')`);
+  run16('setSellPct(100)');
+  submit16();
+  const lotClose = run16("state.log.filter(e => e.type === 'close')[0]");
+  check('full-exit hold time is the lots\u2019 weighted average (mostly the fresh lot → minutes, not an hour)',
+    lotClose.holdMs < 10 * 60000);
+  check('…so the exit counts as a quick flip even though the first lot was old',
+    run16('habitReport().flipFlops.count') === 1 && run16('habitReport().flipFlops.total') === 1);
+
+  // (c) trades are stamped with the Solana slot + the verified wallet
+  await run16('loadSolana()'); // t16 fetch has no /api/solana route → quiet; set one:
+  check('log entries carry a slot field (null until the chain answers)',
+    'slot' in lotClose && 'wallet' in lotClose);
+
+  // (d) long-tail search: beyond the top 100, by name
+  const t17 = buildContext();
+  const g17 = t17.getEl, run17 = t17.run;
+  t17.setFetch(async (url) => {
+    if (url.includes('/api/search')) return { ok: true, json: async () => ({ results: [{ id: 'obscure-token', name: 'Obscure Token', symbol: 'obsc', market_cap_rank: 812 }] }) };
+    if (url.includes('ids=obscure-token')) return { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('obscure-token', 'Obscure Token', 'obsc', 2.5, 3)] }) };
+    if (url.includes('/api/markets')) return { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('bitcoin', 'Bitcoin', 'btc', 100, 0)] }) };
+    return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  });
+  await tick();
+  await run17('loadMarkets()');
+  await run17("runGlobalSearch('obscure')");
+  check('global search surfaces tokens beyond the loaded 100',
+    g17('search-results').innerHTML.includes('Obscure Token') && g17('search-results').innerHTML.includes('rank #812'));
+  await run17("buySearchResult('obscure-token')");
+  check('buying a search result loads its price by id and opens the trade box',
+    run17('document.getElementById("f-coin-id").value') === 'obscure-token' &&
+    !g17('trade-modal').classList.contains('hidden'));
+
+  // (e) wallet session: remembered at verify, restored on boot, cleared on disconnect
+  const t18 = buildContext();
+  const g18 = t18.getEl, run18 = t18.run;
+  const { generateKeyPairSync: gen18, sign: sign18, webcrypto: wc18 } = require('node:crypto');
+  t18.sandbox.crypto = wc18;
+  const kp18 = gen18('ed25519');
+  const pub18 = Buffer.from(kp18.publicKey.export({ format: 'jwk' }).x, 'base64url');
+  const B58_18 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const enc18 = (buf) => { let n = BigInt('0x' + buf.toString('hex')); let out = ''; while (n > 0n) { out = B58_18[Number(n % 58n)] + out; n /= 58n; } return out || '1'; };
+  const pubStr18 = enc18(pub18);
+  t18.sandbox.phantom = { solana: {
+    isPhantom: true,
+    connect: async () => ({ publicKey: { toString: () => pubStr18 } }),
+    signMessage: async (msg) => ({ signature: sign18(null, Buffer.from(msg), kp18.privateKey) }),
+  } };
+  await g18('wallet-btn')._handlers.click();
+  check('verified connect remembers the pubkey in this browser',
+    run18("localStorage.getItem('uvutrades.wallet')") === pubStr18);
+  check('status says the account is saved in this browser (not on Solana)',
+    g18('wallet-status').textContent.includes('saved in this browser for this wallet'));
+  // A refresh boots straight into the wallet's account: seed a new
+  // context's storage BEFORE the app evaluates, exactly like a real
+  // browser returning to the page.
+  const t18b = buildContext({
+    'uvutrades.wallet': pubStr18,
+    [`uvutrades.v1.${pubStr18}`]: JSON.stringify({ cash: 7777, realized: 0, positions: [], log: [{ ts: 1, type: 'open', symbol: 'SOL', name: 'Solana', sizeUsd: 1, price: 1, reason: '', exitPlan: '', flags: [] }], lastCloseByCoin: {}, lastFullCloseByCoin: {} }),
+  });
+  check('boot restores the remembered wallet session (no re-signing to see the trades)',
+    t18b.run('walletKey') === pubStr18 && t18b.run('state.cash') === 7777 &&
+    t18b.getEl('wallet-btn').textContent === 'Disconnect wallet' &&
+    t18b.getEl('wallet-status').textContent.includes('session restored'));
+  await t18b.getEl('wallet-btn')._handlers.click(); // disconnect in the restored session
+  check('disconnect clears the remembered session and returns to guest',
+    t18b.run("localStorage.getItem('uvutrades.wallet')") === null && t18b.run('walletKey') === null);
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
