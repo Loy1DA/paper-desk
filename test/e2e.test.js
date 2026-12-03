@@ -1,6 +1,6 @@
 'use strict';
 /**
- * End-to-end test for the Paper Desk front end (public/app.js).
+ * End-to-end test for the UvU Trades front end (public/app.js).
  *
  * Runs app.js in a Node `vm` context with a minimal fake DOM, localStorage,
  * and fetch, then drives the real user flow:
@@ -112,7 +112,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
 });
 
 (async () => {
-  console.log('Paper Desk E2E');
+  console.log('UvU Trades E2E');
   const t = buildContext();
   const { getEl, run } = t;
 
@@ -202,7 +202,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await clickWallet();
   check('connect + sign verifies', status.textContent.includes('Connected & verified'));
   check('sign-message is the human-readable proof', signedMessage && signedMessage.enc === 'utf8' &&
-    new TextDecoder().decode(signedMessage.msg).includes('Paper Desk login proof') &&
+    new TextDecoder().decode(signedMessage.msg).includes('UvU Trades login proof') &&
     new TextDecoder().decode(signedMessage.msg).includes(pubkeyStr));
 
   t.sandbox.phantom = { solana: {
@@ -569,7 +569,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   // (e) the copyable plain-text report
   const reportText5 = run5('reportToText()');
   check('report text carries title, win rate and a flag type',
-    reportText5.startsWith('Paper Desk — Habit Report') &&
+    reportText5.startsWith('UvU Trades — Habit Report') &&
     reportText5.includes('Win rate: 50%') && reportText5.includes('Chasing green: 2'));
   check('report text ends with the live demo URL',
     reportText5.trimEnd().endsWith('https://paper-desk-tc1w.onrender.com/'));
