@@ -165,6 +165,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   // ---- close at a loss through the decision log ----
   const posId = run("state.positions.find(p => p.coinId === 'surge-token').id");
   run(`closePosition('${posId}')`);
+  run('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   getEl('f-reason').value = 'Thesis broke; cutting per plan.';
   getEl('f-exit').value = 'Exited fully at market.';
   getEl('trade-form')._handlers.submit({ preventDefault() {} });
@@ -193,15 +194,29 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await clickWallet();
   check('no wallet → clean install message', status.textContent.includes('No Solana wallet detected'));
 
+  // A REAL ed25519 keypair: the app verifies the signature against the
+  // wallet's public key (RFC 8032), so the stub must actually sign.
+  const { generateKeyPairSync, sign: edSign, webcrypto } = require('node:crypto');
+  t.sandbox.crypto = webcrypto;
+  const kp = generateKeyPairSync('ed25519');
+  const pubRaw = Buffer.from(kp.publicKey.export({ format: 'jwk' }).x, 'base64url');
+  const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const b58encode = (buf) => {
+    let n = BigInt('0x' + buf.toString('hex'));
+    let out = '';
+    while (n > 0n) { out = B58[Number(n % 58n)] + out; n /= 58n; }
+    for (const b of buf) { if (b === 0) out = '1' + out; else break; }
+    return out || '1';
+  };
+  const pubkeyStr = b58encode(pubRaw);
   let signedMessage = null;
-  const pubkeyStr = 'FakePubkey1111111111111111111111111111111';
   t.sandbox.phantom = { solana: {
     isPhantom: true,
     connect: async () => ({ publicKey: { toString: () => pubkeyStr } }),
-    signMessage: async (msg, enc) => { signedMessage = { msg, enc }; return { signature: new Uint8Array(64).fill(7) }; },
+    signMessage: async (msg, enc) => { signedMessage = { msg, enc }; return { signature: edSign(null, Buffer.from(msg), kp.privateKey) }; },
   } };
   await clickWallet();
-  check('connect + sign verifies', status.textContent.includes('Connected & verified'));
+  check('connect + sign verifies (a real ed25519 signature)', status.textContent.includes('Connected & verified'));
   check('sign-message is the human-readable proof', signedMessage && signedMessage.enc === 'utf8' &&
     new TextDecoder().decode(signedMessage.msg).includes('UvU Trades login proof') &&
     new TextDecoder().decode(signedMessage.msg).includes(pubkeyStr));
@@ -212,6 +227,15 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await clickWallet(); // the button is now Disconnect
   check('disconnect returns to the guest account, history intact',
     run('state.realized') === -500 && run('state.log.length') > 0 && status.textContent.includes('guest paper account'));
+
+  // A garbage signature must NOT verify, and must not switch accounts.
+  t.sandbox.phantom = { solana: {
+    connect: async () => ({ publicKey: { toString: () => pubkeyStr } }),
+    signMessage: async () => ({ signature: new Uint8Array(64).fill(7) }),
+  } };
+  await clickWallet();
+  check('invalid signature → not verified, no account switch',
+    status.textContent.includes('did NOT verify') && run('state.realized') === -500);
 
   t.sandbox.phantom = { solana: {
     connect: async () => ({ publicKey: { toString: () => pubkeyStr } }),
@@ -442,6 +466,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const closeGamma = () => {
     const id = run3('state.positions[0].id');
     run3(`closePosition('${id}')`);
+    run3('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
     submit3();
   };
   const lastFlags3 = () => run3("state.log[state.log.length - 1].flags.join(' ')");
@@ -490,6 +515,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     await run4('loadMarkets()');
     const id = run4('state.positions[0].id');
     run4(`closePosition('${id}')`);
+    run4('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
     submit4();
     deltaPrice = 100;
     await run4('loadMarkets()');
@@ -572,6 +598,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   riserPrice = 120;
   await run5('loadMarkets()');
   run5(`closePosition('${run5("state.positions.find(p => p.coinId === 'riser').id")}')`);
+  run5('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   submit5();                                  // winning close, +$200
   run5("openTradeModal('riser')");           // rapid re-entry + chasing green again
   g5('f-size').value = '500';
@@ -581,6 +608,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   riserPrice = 90;
   await run5('loadMarkets()');
   run5(`closePosition('${run5("state.positions.find(p => p.coinId === 'riser').id")}')`);
+  run5('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   submit5();                                  // losing close, ≈ -$125
 
   const rep5 = run5('habitReport()');
@@ -635,6 +663,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     await run6('loadMarkets()');
     const id = run6('state.positions[0].id');
     run6(`closePosition('${id}')`);
+    run6('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
     submit6();
     delta2Price = 100;
     await run6('loadMarkets()');
@@ -683,6 +712,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const close7 = (coinId) => {
     const id = run7(`state.positions.find(p => p.coinId === '${coinId}').id`);
     run7(`closePosition('${id}')`);
+    run7('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
     submit7();
     return run7('state.log[state.log.length - 1]');
   };
@@ -766,6 +796,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const close8 = () => {
     const id = run8('state.positions[0].id');
     run8(`closePosition('${id}')`);
+    run8('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
     submit8();
   };
 
@@ -819,6 +850,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await run9('loadMarkets()');
   const posId9 = run9('state.positions[0].id');
   run9(`closePosition('${posId9}')`);
+  run9('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   submit9();                                   // losing close
   open9(100); open9(100);                      // only two opens in the window
   check('tilt pattern stays hidden with only 2 opens after a losing close', run9('tiltSentence()') === null);
@@ -856,6 +888,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const close10 = (coinId) => {
     const id = run10(`state.positions.find(p => p.coinId === '${coinId}').id`);
     run10(`closePosition('${id}')`);
+    run10('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
     submit10();
   };
 
@@ -975,6 +1008,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     martPrice = dropTo;
     await run11d('loadMarkets()');
     run11d(`closePosition('${run11d('state.positions[0].id')}')`);
+    run11d('setSellPct(100)'); // full exit intended (the box opens on a 50% trim)
     submit11d();
   };
   await roundTrip11d(100, 90);   // loss
@@ -1005,6 +1039,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     planPrice = exitTo;
     await run11e('loadMarkets()');
     run11e(`closePosition('${run11e('state.positions[0].id')}')`);
+    run11e('setSellPct(100)'); // full exit intended (the box opens on a 50% trim)
     submit11e();
     planPrice = 100;
     await run11e('loadMarkets()');
@@ -1064,8 +1099,8 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await run13('loadMarkets()');
   const posId13 = run13('state.positions[0].id');
   run13(`closePosition('${posId13}')`);
-  check('sell panel shows in close mode, defaulting to 100%',
-    !g13('f-sell-wrap').classList.contains('hidden') && run13('sellPct') === 100);
+  check('sell panel shows in close mode, opening on a 50% trim (not the whole bag)',
+    !g13('f-sell-wrap').classList.contains('hidden') && run13('sellPct') === 50);
   run13('setSellPct(50)');
   check('preset updates the percentage and the custom field',
     run13('sellPct') === 50 && g13('f-sell-pct').value === '50');
@@ -1080,12 +1115,13 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('partial close is logged with its percentage',
     partialEntry.type === 'close' && partialEntry.sellPct === 50 && partialEntry.pnl === 100 && partialEntry.sizeUsd === 600);
   run13(`closePosition('${posId13}')`);
-  check('reopening the sell panel resets to 100%', run13('sellPct') === 100);
+  check('reopening the sell panel resets to the 50% trim default', run13('sellPct') === 50);
   run13('setSellPct(25)');
   submit13();                                   // sells 25% of the remaining 5 → 1.25
   check('a second partial sells a percentage of what remains',
     Math.abs(run13('state.positions[0].qty') - 3.75) < 1e-9 && run13('state.realized') === 125);
   run13(`closePosition('${posId13}')`);
+  run13('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   submit13();                                   // default 100% → gone
   check('selling 100% removes the position and completes the round trip (+$200)',
     run13('state.positions.length') === 0 && run13('state.realized') === 200);
@@ -1123,6 +1159,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   auditPrice = 51; // within 2% of the 7-day low (50)
   await run14('loadMarkets()');
   run14(`closePosition('${pid14}')`);
+  run14('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   check('sell box keeps the exit plan from the buy', g14('f-exit').value === 'Sell if -10%');
   check('sell box warns about selling the bottom BEFORE confirm',
     g14('modal-flags').innerHTML.includes('Sold the bottom'));
@@ -1145,11 +1182,88 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('buying a held token adds to the position instead of a second row',
     run14('state.positions.length') === 1 && Math.abs(run14('state.positions[0].qty') - 7.5) < 1e-9);
   run14(`closePosition('${pid14}')`);
+  run14('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   submit14(); // default 100% at the entry price → flat FULL exit
   run14("openTradeModal('solx')");
   check('rapid re-entry arms after a FULL exit', g14('modal-flags').innerHTML.includes('Rapid re-entry'));
   check('header stats carry the Habit Score once it exists',
     g14('stat-score').textContent !== '—' || run14('habitReport().score') === null);
+
+  // ---- audit round 2 (Grok, 2026-12-03): price integrity, pinned
+  // benchmark, honest plan verdicts, complete exports, Solana strip ----
+  const t15 = buildContext();
+  const g15 = t15.getEl, run15 = t15.run;
+  let p15 = 100;
+  let includeHeld = true;
+  t15.setFetch(async (url) => {
+    if (url.includes('/api/solana')) return { ok: true, json: async () => ({ slot: 123456, epoch: 800, tps: 3000 }) };
+    if (url.includes('/api/markets')) return { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), benchmarkBtcChange24h: 10, markets: includeHeld ? [coinS('held', 'Held', 'hld', p15, 0, [50, 150])] : [] }) };
+    return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  });
+  await tick();
+  await run15('loadMarkets()');
+  await run15('loadSolana()');
+  check('Solana strip shows live chain data (slot, epoch, TPS)',
+    g15('solana-strip').textContent.includes('Slot 123,456') && g15('solana-strip').textContent.includes('Epoch 800'));
+  const submit15 = () => g15('trade-form')._handlers.submit({ preventDefault() {} });
+  run15("openTradeModal('held')");
+  g15('f-size').value = '500';
+  submit15(); // 5 HLD @ $100
+  p15 = 130;
+  await run15('loadMarkets()'); // held present at 130 → last known price updates
+  includeHeld = false;
+  await run15('loadMarkets()'); // held drops out of the list (ecosystem view / failed page)
+  const staleVal = run15('positionValue(state.positions[0])');
+  check('a position whose coin leaves the list keeps its last real price, marked stale — never fake-flat',
+    staleVal.stale === true && staleVal.now === 130 && staleVal.pnl === 150);
+  check('positions table labels the stale price as last known',
+    g15('positions-body').innerHTML.includes('last known'));
+  const pid15 = run15('state.positions[0].id');
+  run15(`closePosition('${pid15}')`);
+  check('selling a coin with no live price is refused, position untouched',
+    run15('state.positions.length') === 1 && run15("state.log.filter(e => e.type === 'close').length") === 0);
+  includeHeld = true;
+  await run15('loadMarkets()');
+  run15(`closePosition('${pid15}')`);
+  run15('setSellPct(100)');
+  submit15();
+  check('with the live price back, the sell fills at the real price (+$150)',
+    run15('state.positions.length') === 0 && run15('state.realized') === 150);
+  check('JSON export can rebuild the account (positions + entries + cash)',
+    Array.isArray(JSON.parse(run15('logToJson()')).openPositions) &&
+    JSON.parse(run15('logToJson()')).account.cash === run15('state.cash'));
+  const csv15 = run15('logToCsv()');
+  check('CSV carries sell %, hold time and the plan verdict',
+    csv15.split('\n')[0].includes('sell_pct') && csv15.split('\n')[0].includes('plan_verdict') && csv15.split('\n')[0].includes('hold_seconds'));
+
+  // Plan verdicts: no more free "on plan" for losses; $ prices read too.
+  check('a loss under a target-only plan is an unstopped loss, not "on plan"',
+    run15("planVerdictFor('Take profit +20%', -0.05, 100)") === 'unstopped loss');
+  check('a loss inside a stated stop is on plan',
+    run15("planVerdictFor('Sell if -10%', -0.05, 100)") === 'on plan');
+  check('dollar-price plans are judged (target $150 on a $100 entry, exit +60%)',
+    run15("planVerdictFor('Sell at $150, cut at $80', 0.6, 100)") === 'past target');
+  check('dollar-price plans are judged (stop $80, exit -25%)',
+    run15("planVerdictFor('Sell at $150, cut at $80', -0.25, 100)") === 'through stop');
+
+  // The Bitcoin benchmark is pinned by the payload, not by the view:
+  // no BTC in the list, benchmark +10 → +15% is weather, +20% is chasing.
+  const t15b = buildContext();
+  const g15b = t15b.getEl, run15b = t15b.run;
+  let chg15 = 15;
+  t15b.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), benchmarkBtcChange24h: 10, markets: [coin('solo', 'Solo', 'slo', 50, chg15)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run15b('loadMarkets()');
+  run15b("openTradeModal('solo')");
+  check('with the benchmark pinned, +15% against BTC +10% is weather, not chasing',
+    !g15b('modal-flags').innerHTML.includes('Chasing green'));
+  chg15 = 20;
+  await run15b('loadMarkets()');
+  run15b("openTradeModal('solo')");
+  check('…but +20% against the same benchmark is chasing, in any view',
+    g15b('modal-flags').innerHTML.includes('Chasing green'));
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
