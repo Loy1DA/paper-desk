@@ -137,7 +137,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('size hint shows % of paper cash', getEl('f-size-hint').textContent.includes('25.0%'));
   getEl('f-reason').value = 'Breakout over resistance with volume.';
   getEl('f-exit').value = 'Take profit +20%, cut at -10%.';
-  getEl('trade-form')._handlers.submit({ preventDefault() {} });
+  await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   check('position opened', run('state.positions.length') === 1);
   check('cash reduced by size', run('state.cash') === 7_500);
   check('log entry written with flags attached', run('state.log.length') === 1 && run('state.log[0].flags.length') === 2); // chasing green + oversized ($2,500 = 25% of the account)
@@ -149,7 +149,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   getEl('f-size').value = '1000';
   getEl('f-reason').value = 'Second planned position.';
   getEl('f-exit').value = 'Exit at +15% or -8%.';
-  getEl('trade-form')._handlers.submit({ preventDefault() {} });
+  await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   check('second position opened', run('state.positions.length') === 2 && run('state.cash') === 6_500);
 
   // ---- price drop + auto-refresh repricing ----
@@ -168,7 +168,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   getEl('f-reason').value = 'Thesis broke; cutting per plan.';
   getEl('f-exit').value = 'Exited fully at market.';
-  getEl('trade-form')._handlers.submit({ preventDefault() {} });
+  await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   check('realized P&L booked at -$500', run('state.realized') === -500);
   check('cash after close is $8,500', run('state.cash') === 8_500);
   check('close recorded for revenge detection', run("state.lastCloseByCoin['surge-token'].pnl") === -500);
@@ -377,7 +377,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   getEl('f-size').value = '1000';
   getEl('f-reason').value = 'Search-section position.';
   getEl('f-exit').value = 'Exit at +25% or -10%.';
-  getEl('trade-form')._handlers.submit({ preventDefault() {} });
+  await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   typeSearch('quiet'); // surge-token now hidden from the table
   surgePrice = 130;
   await run('loadMarkets()'); // refresh re-applies the filter, keeps the text
@@ -406,7 +406,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   g2('f-size').value = '1000';
   g2('f-reason').value = '';
   g2('f-exit').value = '';
-  submit2();
+  await submit2();
   check('trade with no reason and no exit plan goes through', run2('state.positions.length') === 1);
   check('no-reason entry stores empty strings', lastEntry2().reason === '' && lastEntry2().exitPlan === '');
   check('empty reason renders gracefully in the log', g2('log-list').innerHTML.includes('Reason:</strong> —'));
@@ -425,7 +425,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   g2('f-size').value = '500';
   g2('f-reason').value = '';
   g2('f-exit').value = '';
-  submit2();
+  await submit2();
   check('selected chip stored as the reason', lastEntry2().reason === 'Gut feeling');
 
   // (c) typed text overrides the chip
@@ -434,7 +434,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   g2('f-size').value = '400';
   g2('f-reason').value = 'Typed thesis wins.';
   g2('f-exit').value = '';
-  submit2();
+  await submit2();
   check('typed reason overrides the chip', lastEntry2().reason === 'Typed thesis wins.');
 
   // one plan-chip open completes the mix
@@ -443,7 +443,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   g2('f-size').value = '300';
   g2('f-reason').value = '';
   g2('f-exit').value = '';
-  submit2();
+  await submit2();
   check('chip selection resets when the modal reopens', run2("openTradeModal('alpha')") === undefined && !g2('chip-plan').classList.contains('chip-on'));
   g2('trade-cancel')._handlers.click();
 
@@ -465,40 +465,40 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await tick(); // let the boot load settle before reloading with the new fetch
   await run3('loadMarkets()');
   const submit3 = () => g3('trade-form')._handlers.submit({ preventDefault() {} });
-  const openGamma = (size) => {
+  const openGamma = async (size) => {
     run3("openTradeModal('gamma')");
     g3('f-size').value = String(size);
     g3('f-reason').value = '';
     g3('f-exit').value = '';
-    submit3();
+    await submit3();
   };
-  const closeGamma = () => {
+  const closeGamma = async () => {
     const id = run3('state.positions[0].id');
     run3(`closePosition('${id}')`);
     run3('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-    submit3();
+    await submit3();
   };
   const lastFlags3 = () => run3("state.log[state.log.length - 1].flags.join(' ')");
 
-  openGamma(1000);              // 10 GAM @ 100
+  await openGamma(1000);              // 10 GAM @ 100
   gammaPrice = 50;
   await run3('loadMarkets()');
-  closeGamma();                 // losing close, entry size 1000
+  await closeGamma();                 // losing close, entry size 1000
   check('last close recorded with entry size', run3('state.lastClose.pnl') === -500 && run3('state.lastClose.sizeUsd') === 1000);
-  openGamma(2000);              // bigger, within 30 min of the red close
+  await openGamma(2000);              // bigger, within 30 min of the red close
   check('sizing-up flag fires on a bigger re-open after a loss', lastFlags3().includes('Sizing up after a loss'));
 
   gammaPrice = 25;
   await run3('loadMarkets()');
-  closeGamma();                 // losing close, entry size 2000
-  openGamma(500);               // smaller this time
+  await closeGamma();                 // losing close, entry size 2000
+  await openGamma(500);               // smaller this time
   check('no sizing-up flag when the new trade is smaller', !lastFlags3().includes('Sizing up after a loss'));
 
   gammaPrice = 100;
   await run3('loadMarkets()');
-  closeGamma();                 // winning close (entry size 500)
+  await closeGamma();                 // winning close (entry size 500)
   check('winning close recorded as last close', run3('state.lastClose.pnl') > 0);
-  openGamma(2000);              // bigger, but the last close was a win
+  await openGamma(2000);              // bigger, but the last close was a win
   check('no sizing-up flag after a winning close', !lastFlags3().includes('Sizing up after a loss'));
 
   // ---- disposition effect pattern (fresh account) ----
@@ -518,7 +518,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g4('f-size').value = '1000';
     g4('f-reason').value = '';
     g4('f-exit').value = '';
-    submit4();
+    await submit4();
     run4(`state.positions[state.positions.length - 1].openedAt = Date.now() - ${holdMin * 60000}`);
     run4(`state.positions[state.positions.length - 1].lots.forEach(l => { l.ts = Date.now() - ${holdMin * 60000}; })`); // hold time is measured from the lots
     deltaPrice = exitPrice;
@@ -526,7 +526,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     const id = run4('state.positions[0].id');
     run4(`closePosition('${id}')`);
     run4('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-    submit4();
+    await submit4();
     deltaPrice = 100;
     await run4('loadMarkets()');
   };
@@ -599,27 +599,27 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   g5('f-size').value = '1000';
   g5('f-reason').value = '';
   g5('f-exit').value = '';
-  submit5();
+  await submit5();
   run5("openTradeModal('calm')");            // different token, never closed → no flag
   g5('f-size').value = '1000';
   g5('f-reason').value = '';
   g5('f-exit').value = '';
-  submit5();
+  await submit5();
   riserPrice = 120;
   await run5('loadMarkets()');
   run5(`closePosition('${run5("state.positions.find(p => p.coinId === 'riser').id")}')`);
   run5('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-  submit5();                                  // winning close, +$200
+  await submit5();                                  // winning close, +$200
   run5("openTradeModal('riser')");           // rapid re-entry + chasing green again
   g5('f-size').value = '500';
   g5('f-reason').value = '';
   g5('f-exit').value = '';
-  submit5();
+  await submit5();
   riserPrice = 90;
   await run5('loadMarkets()');
   run5(`closePosition('${run5("state.positions.find(p => p.coinId === 'riser').id")}')`);
   run5('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-  submit5();                                  // losing close, ≈ -$125
+  await submit5();                                  // losing close, ≈ -$125
 
   const rep5 = run5('habitReport()');
   check('report counts trades taken and closed trades', rep5.trades === 3 && rep5.closed === 2);
@@ -667,7 +667,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g6('f-size').value = '1000';
     g6('f-reason').value = '';
     g6('f-exit').value = '';
-    submit6();
+    await submit6();
     run6(`state.positions[state.positions.length - 1].openedAt = Date.now() - ${holdMin * 60000}`);
     run6(`state.positions[state.positions.length - 1].lots.forEach(l => { l.ts = Date.now() - ${holdMin * 60000}; })`); // hold time is measured from the lots
     delta2Price = exitPrice;
@@ -675,7 +675,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     const id = run6('state.positions[0].id');
     run6(`closePosition('${id}')`);
     run6('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-    submit6();
+    await submit6();
     delta2Price = 100;
     await run6('loadMarkets()');
   };
@@ -712,19 +712,19 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await run7('loadMarkets()');
   await run7('loadCooking()');
   const submit7 = () => g7('trade-form')._handlers.submit({ preventDefault() {} });
-  const open7 = (id, size) => {
+  const open7 = async (id, size) => {
     run7(`openTradeModal('${id}')`);
     g7('f-size').value = String(size);
     g7('f-reason').value = '';
     g7('f-exit').value = '';
-    submit7();
+    await submit7();
     return run7('state.log[state.log.length - 1]');
   };
-  const close7 = (coinId) => {
+  const close7 = async (coinId) => {
     const id = run7(`state.positions.find(p => p.coinId === '${coinId}').id`);
     run7(`closePosition('${id}')`);
     run7('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-    submit7();
+    await submit7();
     return run7('state.log[state.log.length - 1]');
   };
 
@@ -732,24 +732,24 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run7("openTradeModal('toppy')");
   check('bought-the-top flag shown in the pre-confirm banner', g7('modal-flags').innerHTML.includes('Bought the top'));
   g7('trade-cancel')._handlers.click();
-  const topEntry = open7('toppy', 500);
+  const topEntry = await open7('toppy', 500);
   check('bought-the-top flag fires at 99% of the 7-day high', topEntry.flags.join(' ').includes('Bought the top'));
   // Boundary: 97 is outside the 2% zone — no flag (averaging down fires instead)
   toppyPrice = 97;
   await run7('loadMarkets()');
-  const belowTop = open7('toppy', 500);
+  const belowTop = await open7('toppy', 500);
   check('no bought-the-top flag just below 98% of the high', !belowTop.flags.join(' ').includes('Bought the top'));
   check('averaging-down flag fires when adding below the entry price', belowTop.flags.join(' ').includes('Averaging down'));
 
   // Averaging down on a clean coin: fires below entry, silent above it
-  open7('sinker', 1000);                       // entry 100
+  await open7('sinker', 1000);                       // entry 100
   sinkerPrice = 80;
   await run7('loadMarkets()');
-  const avgDown = open7('sinker', 500);
+  const avgDown = await open7('sinker', 500);
   check('averaging-down flag fires on a second underwater buy', avgDown.flags.join(' ').includes('Averaging down'));
   sinkerPrice = 120;
   await run7('loadMarkets()');
-  const avgUp = open7('sinker', 500);
+  const avgUp = await open7('sinker', 500);
   check('no averaging-down flag when adding above every entry', !avgUp.flags.join(' ').includes('Averaging down'));
 
   // Herding: only while the coin is a trending COIN special
@@ -761,29 +761,29 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     ],
   };
   await run7('loadCooking()');
-  const herdEntry = open7('herd-coin', 300);
+  const herdEntry = await open7('herd-coin', 300);
   check('herd-check flag fires for a currently-trending coin', herdEntry.flags.join(' ').includes('Herd check'));
-  const plainEntry = open7('plain', 300);
+  const plainEntry = await open7('plain', 300);
   check('no herd-check flag for a non-trending coin', !plainEntry.flags.join(' ').includes('Herd check'));
   cooking7 = { stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] };
   await run7('loadCooking()');
-  const herdQuiet = open7('herd-coin', 300);
+  const herdQuiet = await open7('herd-coin', 300);
   check('no herd-check flag when the kitchen is quiet', !herdQuiet.flags.join(' ').includes('Herd check'));
 
   // Sold the bottom: a close within 2% of the 7-day low (50) flags the CLOSE entry
-  const botOpen = open7('bottomy', 1000);      // entry 100
+  const botOpen = await open7('bottomy', 1000);      // entry 100
   bottomyPrice = 50;
   await run7('loadMarkets()');
-  const botClose = close7('bottomy');
+  const botClose = await close7('bottomy');
   check('sold-the-bottom flag fires on a close at the 7-day low', botClose.type === 'close' && botClose.flags.join(' ').includes('Sold the bottom'));
   check('account flag counter includes close-entry flags',
     Number(g7('stat-flags').textContent) === run7('state.log.reduce((n, e) => n + (e.flags ? e.flags.length : 0), 0)'));
   bottomyPrice = 100;
   await run7('loadMarkets()');
-  open7('bottomy', 1000);
+  await open7('bottomy', 1000);
   bottomyPrice = 75;
   await run7('loadMarkets()');
-  const midClose = close7('bottomy');
+  const midClose = await close7('bottomy');
   check('no sold-the-bottom flag on a mid-range close', !midClose.flags.join(' ').includes('Sold the bottom'));
 
   // ---- house-money sizing + tilt window (fresh account) ----
@@ -796,43 +796,43 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await tick();
   await run8('loadMarkets()');
   const submit8 = () => g8('trade-form')._handlers.submit({ preventDefault() {} });
-  const open8 = (size) => {
+  const open8 = async (size) => {
     run8("openTradeModal('tilty')");
     g8('f-size').value = String(size);
     g8('f-reason').value = '';
     g8('f-exit').value = '';
-    submit8();
+    await submit8();
     return run8('state.log[state.log.length - 1]');
   };
-  const close8 = () => {
+  const close8 = async () => {
     const id = run8('state.positions[0].id');
     run8(`closePosition('${id}')`);
     run8('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-    submit8();
+    await submit8();
   };
 
-  open8(1000);                                 // entry size 1000 @ 100
+  await open8(1000);                                 // entry size 1000 @ 100
   tiltyPrice = 110;
   await run8('loadMarkets()');
-  close8();                                    // winning close, entry size 1000
-  const smallAfterWin = open8(500);
+  await close8();                                    // winning close, entry size 1000
+  const smallAfterWin = await open8(500);
   check('no house-money flag when the post-win trade is smaller', !smallAfterWin.flags.join(' ').includes('Sizing up after a win'));
   tiltyPrice = 120;
   await run8('loadMarkets()');
-  close8();                                    // winning close again, entry size 500
-  const bigAfterWin = open8(2000);
+  await close8();                                    // winning close again, entry size 500
+  const bigAfterWin = await open8(2000);
   check('house-money flag fires when sizing up after a win', bigAfterWin.flags.join(' ').includes('Sizing up after a win'));
   check('house-money entry does not carry the after-a-loss flag', !bigAfterWin.flags.join(' ').includes('Sizing up after a loss'));
-  close8();                                    // flat-ish close to clear the position
+  await close8();                                    // flat-ish close to clear the position
 
   // Tilt: a red close followed by 3 opens inside 30 minutes
   tiltyPrice = 100;
   await run8('loadMarkets()');
-  open8(1000);
+  await open8(1000);
   tiltyPrice = 90;
   await run8('loadMarkets()');
-  close8();                                    // losing close
-  open8(100); open8(100); open8(100);          // three opens in the window
+  await close8();                                    // losing close
+  await open8(100); await open8(100); await open8(100);          // three opens in the window
   check('tilt pattern appears with 3 opens after a losing close',
     (run8('tiltSentence()') || '').includes('tilt window') && (run8('tiltSentence()') || '').includes('3 trades'));
   check('tilt sentence renders in the log patterns area', g8('log-patterns').textContent.includes('tilt window'));
@@ -849,21 +849,21 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await tick();
   await run9('loadMarkets()');
   const submit9 = () => g9('trade-form')._handlers.submit({ preventDefault() {} });
-  const open9 = (size) => {
+  const open9 = async (size) => {
     run9("openTradeModal('tilty')");
     g9('f-size').value = String(size);
     g9('f-reason').value = '';
     g9('f-exit').value = '';
-    submit9();
+    await submit9();
   };
-  open9(1000);
+  await open9(1000);
   tilty2Price = 90;
   await run9('loadMarkets()');
   const posId9 = run9('state.positions[0].id');
   run9(`closePosition('${posId9}')`);
   run9('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-  submit9();                                   // losing close
-  open9(100); open9(100);                      // only two opens in the window
+  await submit9();                                   // losing close
+  await open9(100); await open9(100);                      // only two opens in the window
   check('tilt pattern stays hidden with only 2 opens after a losing close', run9('tiltSentence()') === null);
   check('log patterns area shows no tilt with 2 opens', !g9('log-patterns').textContent.includes('tilt'));
 
@@ -888,31 +888,31 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await tick();
   await run10('loadMarkets()');
   const submit10 = () => g10('trade-form')._handlers.submit({ preventDefault() {} });
-  const open10 = (id, size) => {
+  const open10 = async (id, size) => {
     run10(`openTradeModal('${id}')`);
     g10('f-size').value = String(size);
     g10('f-reason').value = '';
     g10('f-exit').value = '';
-    submit10();
+    await submit10();
     return run10('state.log[state.log.length - 1]');
   };
-  const close10 = (coinId) => {
+  const close10 = async (coinId) => {
     const id = run10(`state.positions.find(p => p.coinId === '${coinId}').id`);
     run10(`closePosition('${id}')`);
     run10('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-    submit10();
+    await submit10();
   };
 
-  const cleanOpen = open10('sc-a', 1000);
+  const cleanOpen = await open10('sc-a', 1000);
   check('scripted clean open carries no flags', cleanOpen.flags.length === 0);
   check('habit score hidden below 3 opens', run10('habitReport().score') === null);
   check('report says the score needs 3 trades', g10('habit-report').innerHTML.includes('Habit score: not enough trades yet (3 minimum)'));
   aPrice = 80;
   await run10('loadMarkets()');
-  close10('sc-a');
+  await close10('sc-a');
   check('scripted losing close books -$200', run10('state.realized') === -200);
   run10('state.lastTradeAt = 0'); // keep rapid re-entry out of this measurement
-  const revengeOpen = open10('sc-a', 1500);
+  const revengeOpen = await open10('sc-a', 1500);
   check('scripted re-entry carries exactly revenge + sizing-up-after-a-loss',
     revengeOpen.flags.length === 2 &&
     revengeOpen.flags.join(' ').includes('revenge trade') &&
@@ -920,10 +920,10 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('habit score still hidden at 2 opens', run10('habitReport().score') === null);
   aPrice = 100;
   await run10('loadMarkets()');
-  close10('sc-a');
+  await close10('sc-a');
   check('scripted winning close books +$375', run10('state.realized') === 175);
   run10('state.lastTradeAt = 0');
-  const houseOpen = open10('sc-b', 1600);
+  const houseOpen = await open10('sc-b', 1600);
   check('scripted third open carries exactly the house-money flag',
     houseOpen.flags.length === 1 && houseOpen.flags.join(' ').includes('Sizing up after a win'));
 
@@ -964,7 +964,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const submit11 = () => g11('trade-form')._handlers.submit({ preventDefault() {} });
   run11("openTradeModal('big')");
   g11('f-size').value = '3000';
-  submit11();
+  await submit11();
   check('oversized flag fires over 20% of account, with the percentage printed',
     run11("state.log[0].flags.join(' ')").includes('Oversized position') && run11("state.log[0].flags.join(' ')").includes('30%'));
   check('oversized points scale with the share at risk (30% → 5)',
@@ -994,9 +994,9 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await tick();
   await run11c('loadMarkets()');
   const submit11c = () => g11c('trade-form')._handlers.submit({ preventDefault() {} });
-  const open11c = (id) => { run11c(`openTradeModal('${id}')`); g11c('f-size').value = '100'; submit11c(); };
-  open11c('up'); open11c('up'); open11c('up');
-  open11c('flat'); open11c('flat'); open11c('flat');
+  const open11c = async (id) => { run11c(`openTradeModal('${id}')`); g11c('f-size').value = '100'; await submit11c(); };
+  await open11c('up'); await open11c('up'); await open11c('up');
+  await open11c('flat'); await open11c('flat'); await open11c('flat');
   const uvu11 = run11c('habitReport().uvu');
   check('You vs You delta compares the recent opens with the ones before (+12)',
     uvu11 && uvu11.prior === 88 && uvu11.recent === 100 && uvu11.delta === 12);
@@ -1015,19 +1015,19 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const roundTrip11d = async (size, dropTo) => {
     run11d("openTradeModal('mart')");
     g11d('f-size').value = String(size);
-    submit11d();
+    await submit11d();
     martPrice = dropTo;
     await run11d('loadMarkets()');
     run11d(`closePosition('${run11d('state.positions[0].id')}')`);
     run11d('setSellPct(100)'); // full exit intended (the box opens on a 50% trim)
-    submit11d();
+    await submit11d();
   };
   await roundTrip11d(100, 90);   // loss
   await roundTrip11d(200, 80);   // loss, answered bigger
   await roundTrip11d(300, 70);   // loss, answered bigger again
   run11d("openTradeModal('mart')");
   g11d('f-size').value = '400';
-  submit11d();                    // third rising answer → the pattern completes
+  await submit11d();                    // third rising answer → the pattern completes
   check('martingale pattern fires on three rising post-loss sizes',
     (run11d('martingaleSentence()') || '').includes('martingale escalation'));
 
@@ -1046,12 +1046,12 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g11e('chip-plan')._handlers.click();
     g11e('f-size').value = '1000';
     g11e('f-exit').value = 'Take profit +20%, cut at -10%.';
-    submit11e();
+    await submit11e();
     planPrice = exitTo;
     await run11e('loadMarkets()');
     run11e(`closePosition('${run11e('state.positions[0].id')}')`);
     run11e('setSellPct(100)'); // full exit intended (the box opens on a 50% trim)
-    submit11e();
+    await submit11e();
     planPrice = 100;
     await run11e('loadMarkets()');
   };
@@ -1079,7 +1079,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   for (let i = 0; i < 12; i++) {
     run12("openTradeModal('pacey')");
     g12('f-size').value = '50';
-    submit12();
+    await submit12();
   }
   run12(`(() => {
     const base = Date.now() - 20 * 3600000;
@@ -1105,7 +1105,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const submit13 = () => g13('trade-form')._handlers.submit({ preventDefault() {} });
   run13("openTradeModal('bag')");
   g13('f-size').value = '1000';
-  submit13();                                   // 10 BAG @ $100
+  await submit13();                                   // 10 BAG @ $100
   bagPrice = 120;
   await run13('loadMarkets()');
   const posId13 = run13('state.positions[0].id');
@@ -1117,7 +1117,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run13('sellPct') === 50 && g13('f-sell-pct').value === '50');
   check('sell summary shows the split (half out, half stays open)',
     g13('f-sell-summary').textContent.includes('Selling 50%') && g13('f-sell-summary').textContent.includes('stays open'));
-  submit13();
+  await submit13();
   check('partial sell keeps the position open with half the quantity',
     run13('state.positions.length') === 1 && Math.abs(run13('state.positions[0].qty') - 5) < 1e-9);
   check('partial sell banks half the profit and proceeds',
@@ -1128,12 +1128,12 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run13(`closePosition('${posId13}')`);
   check('reopening the sell panel resets to the 50% trim default', run13('sellPct') === 50);
   run13('setSellPct(25)');
-  submit13();                                   // sells 25% of the remaining 5 → 1.25
+  await submit13();                                   // sells 25% of the remaining 5 → 1.25
   check('a second partial sells a percentage of what remains',
     Math.abs(run13('state.positions[0].qty') - 3.75) < 1e-9 && run13('state.realized') === 125);
   run13(`closePosition('${posId13}')`);
   run13('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-  submit13();                                   // default 100% → gone
+  await submit13();                                   // default 100% → gone
   check('selling 100% removes the position and completes the round trip (+$200)',
     run13('state.positions.length') === 0 && run13('state.realized') === 200);
   const style13 = run13('habitReport().exitStyle');
@@ -1165,7 +1165,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run14("openTradeModal('solx')");
   g14('f-size').value = '500';
   g14('f-exit').value = 'Sell if -10%';
-  submit14();
+  await submit14();
   const pid14 = run14('state.positions[0].id');
   auditPrice = 51; // within 2% of the 7-day low (50)
   await run14('loadMarkets()');
@@ -1177,7 +1177,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   auditPrice = 100;
   await run14('loadMarkets()');
   run14('setSellPct(50)');
-  submit14(); // flat partial sell, seconds after entry — Eric's exact case
+  await submit14(); // flat partial sell, seconds after entry — Eric's exact case
   const flatRep = run14('habitReport()');
   check('flat exit is counted flat, not as a loss (win rate stays unset)',
     flatRep.flats === 1 && flatRep.wins === 0 && flatRep.losses === 0 && flatRep.winRate === null);
@@ -1189,12 +1189,12 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('no rapid re-entry after a partial sell (you never left)',
     !g14('modal-flags').innerHTML.includes('Rapid re-entry'));
   g14('f-size').value = '500';
-  submit14();
+  await submit14();
   check('buying a held token adds to the position instead of a second row',
     run14('state.positions.length') === 1 && Math.abs(run14('state.positions[0].qty') - 7.5) < 1e-9);
   run14(`closePosition('${pid14}')`);
   run14('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-  submit14(); // default 100% at the entry price → flat FULL exit
+  await submit14(); // default 100% at the entry price → flat FULL exit
   run14("openTradeModal('solx')");
   check('rapid re-entry arms after a FULL exit', g14('modal-flags').innerHTML.includes('Rapid re-entry'));
   check('header stats carry the Habit Score once it exists',
@@ -1219,7 +1219,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   const submit15 = () => g15('trade-form')._handlers.submit({ preventDefault() {} });
   run15("openTradeModal('held')");
   g15('f-size').value = '500';
-  submit15(); // 5 HLD @ $100
+  await submit15(); // 5 HLD @ $100
   p15 = 130;
   await run15('loadMarkets()'); // held present at 130 → last known price updates
   includeHeld = false;
@@ -1247,7 +1247,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await run15('loadMarkets()');
   run15(`closePosition('${pid15}')`);
   run15('setSellPct(100)');
-  submit15();
+  await submit15();
   check('with the live price back, the sell fills at the real price (+$150)',
     run15('state.positions.length') === 0 && run15('state.realized') === 150);
   check('JSON export can rebuild the account (positions + entries + cash)',
@@ -1313,19 +1313,19 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run16("openTradeModal('lotc')");
   g16('f-size').value = '50'; // small first lot: 0.5 LOT @ $100
   g16('f-reason').value = ''; g16('f-exit').value = '';
-  submit16();
+  await submit16();
   run16('state.positions[0].lots.forEach(l => { l.ts = Date.now() - 60 * 60000; })'); // first lot is an hour old
   run16("openTradeModal('lotc')");
   g16('f-size').value = '950'; // big add a moment ago: +9.5 LOT
   g16('f-reason').value = ''; g16('f-exit').value = 'Add plan +5%';
-  submit16();
+  await submit16();
   check('the add keeps the position\u2019s first exit plan (the add\u2019s plan lives on its log line)',
     run16('state.positions[0].exitPlan') === '' &&
     run16("state.log.filter(e => e.type === 'open')[1].exitPlan") === 'Add plan +5%');
   check('the position now holds two lots', run16('state.positions[0].lots.length') === 2);
   run16(`closePosition('${run16('state.positions[0].id')}')`);
   run16('setSellPct(100)');
-  submit16();
+  await submit16();
   const lotClose = run16("state.log.filter(e => e.type === 'close')[0]");
   check('full-exit hold time is the lots\u2019 weighted average (mostly the fresh lot → minutes, not an hour)',
     lotClose.holdMs < 10 * 60000);
@@ -1355,6 +1355,76 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('buying a search result loads its price by id and opens the trade box',
     run17('document.getElementById("f-coin-id").value') === 'obscure-token' &&
     !g17('trade-modal').classList.contains('hidden'));
+  check('…without polluting the screener list (the coin is tradeable, not listed)',
+    run17('markets.length') === 1 && run17("tradeCoin('obscure-token').name") === 'Obscure Token');
+
+  // ---- audit round 4 (Grok, 2026-12-03): stale lists, "cut … of the
+  // position", the last two Solana dollar tokens ----
+  check('"I will cut 10% of the position" is a portion, not a stop — a deep loss is not "through stop"',
+    run16("planVerdictFor('I will cut 10% of the position', -0.2, 100)") === 'unstopped loss');
+  check('"sell if it drops 10%" stays a stop',
+    run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
+  check('…while "cut at -10%" still reads as the stop it is',
+    run16("planVerdictFor('Take profit +20%, cut at -10%', -0.12, 100)") === 'through stop');
+  check('WYLDS and CASH are blocked by their CoinGecko ids',
+    run16("isStablecoin({ id: 'hastra-wrapped-ylds', symbol: 'wylds' })") === true &&
+    run16("isStablecoin({ id: 'cash-4', symbol: 'cash' })") === true);
+  // A failed refresh marks the kept list stale: positions still price
+  // (last known), but sells pause until a refresh succeeds again.
+  const t19 = buildContext();
+  const g19 = t19.getEl, run19 = t19.run;
+  let p19 = 100;
+  const fetch19 = async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('stal', 'StaleCoin', 'stl', p19, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  t19.setFetch(fetch19);
+  await tick();
+  await run19('loadMarkets()');
+  const submit19 = () => g19('trade-form')._handlers.submit({ preventDefault() {} });
+  run19("openTradeModal('stal')");
+  g19('f-size').value = '500'; g19('f-reason').value = ''; g19('f-exit').value = '';
+  await submit19();
+  p19 = 110;
+  t19.setFetch(async () => { throw new Error('network down'); });
+  await run19('loadMarkets()');
+  check('after a failed refresh the position still prices from the kept list',
+    run19('positionValue(state.positions[0]).now') === 100);
+  check('…and inside the freshness window the kept list still counts as fresh',
+    run19('sellAvailability(state.positions[0]).ok') === true);
+  run19('marketsFetchedAt = Date.now() - 10 * 60 * 1000'); // the last good load ages past 5 minutes
+  run19('renderPositions()');
+  check('once the window passes, the position is marked stale and Sell pauses',
+    run19('positionValue(state.positions[0]).stale') === true &&
+    run19('sellAvailability(state.positions[0]).ok') === false &&
+    g19('positions-body').innerHTML.includes('Sell — no live price'));
+  run19("openTradeModal('stal')");
+  g19('f-size').value = '100'; g19('f-reason').value = ''; g19('f-exit').value = '';
+  await submit19();
+  check('…and buys pause too, with the trade refused',
+    run19('state.positions.length') === 1 && run19("state.log.filter(e => e.type === 'open').length") === 1);
+  t19.setFetch(fetch19);
+  await run19('loadMarkets()');
+  check('a successful refresh makes the position sellable again',
+    run19('sellAvailability(state.positions[0]).ok') === true &&
+    run19('positionValue(state.positions[0]).now') === 110);
+  // The slot stamp is fetched at confirm: with /api/solana answering,
+  // the trade carries that exact slot, labeled "observed".
+  t19.setFetch(async (url) => url.includes('/api/solana')
+    ? { ok: true, json: async () => ({ slot: 424242, epoch: 1, tps: 2000 }) }
+    : fetch19(url));
+  run19("openTradeModal('stal')");
+  g19('f-size').value = '100'; g19('f-reason').value = ''; g19('f-exit').value = '';
+  await submit19();
+  check('the trade is stamped with the slot fetched at confirm',
+    run19("state.log.filter(e => e.type === 'open').slice(-1)[0].slot") === 424242);
+  check('…and the log labels it "Solana slot observed"',
+    g19('log-list').innerHTML.includes('Solana slot observed'));
+  t19.setFetch(fetch19); // /api/solana quiet again → next stamp is blank, never reused
+  run19("openTradeModal('stal')");
+  g19('f-size').value = '100'; g19('f-reason').value = ''; g19('f-exit').value = '';
+  await submit19();
+  check('when the slot fetch fails, the stamp is blank — not the old slot reused',
+    run19("state.log.filter(e => e.type === 'open').slice(-1)[0].slot") === null);
 
   // (e) wallet session: remembered at verify, restored on boot, cleared on disconnect
   const t18 = buildContext();
