@@ -1001,18 +1001,31 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // Shape 1: "cut the position by 10%" — the portion verb owns
       // the shape, so it drops even under a "Stop loss:" heading.
       if (/(sell|selling|sold|cut|cutting|trim|trimming|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt)) continue;
-      // Shape 2 + the sign: the nearest whole word before the number.
+      // Shape 2 + the sign: the nearest MEANINGFUL word before the
+      // number — small glue words (at, by, of, the, if, it…) are
+      // skipped, so "stop loss at 10%" still hears "loss" (round 9).
       const wordsBefore = beforeTxt.match(/[a-z]+/g) || [];
-      const nearest = wordsBefore.length ? wordsBefore[wordsBefore.length - 1] : '';
+      const GLUE = ['at', 'by', 'of', 'the', 'a', 'an', 'it', 'if', 'is', 'to', 'for', 'on', 'in', 'my', 'this'];
+      let nearest = '';
+      for (let i = wordsBefore.length - 1; i >= 0; i--) {
+        if (!GLUE.includes(wordsBefore[i])) { nearest = wordsBefore[i]; break; }
+      }
       const namesPortion = /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt);
-      if (namesPortion && ['sell', 'selling', 'sold', 'cut', 'cutting', 'trim', 'trimming', 'reduce', 'reduced'].includes(nearest)) continue;
+      const isStopWord = ['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose'].includes(nearest)
+        || (nearest === 'cut' && !namesPortion); // "cut" is a stop word only when the % is not a portion
+      const isTargetWord = ['target', 'profit', 'up', 'rise', 'rises', 'gain'].includes(nearest);
+      // "N% of the position" is a portion UNLESS the nearest
+      // meaningful word makes it a stop or a target — so "10% of the
+      // position," "exit 10% of the position," and "scale out 10% of
+      // the position" all drop, while "down 10% of the position"
+      // keeps its stop and "up 20% of the position" its target.
+      if (namesPortion && !isStopWord && !isTargetWord) continue;
       let frac = value / 100;
-      // down/drop/drops/stop/loss/lose right before the number makes
-      // it a stop — even with "of the position" after it. Target-side
-      // words (target/profit/up/rise/rises/gain) leave a positive
-      // number a target, and an explicitly negative number is a stop
-      // on its own sign. Whole words only: "download" is not "down".
-      if (frac > 0 && ['down', 'drop', 'drops', 'stop', 'loss', 'lose'].includes(nearest)) frac = -frac;
+      // A stop word right before the number makes it a stop — even
+      // with "of the position" after it. Target words leave a
+      // positive number a target, and an explicitly negative number
+      // is a stop on its own sign. Whole words only.
+      if (frac > 0 && isStopWord) frac = -frac;
       candidates.push(frac);
     } else if (m[1] === '$' && entryPrice > 0) {
       if (/(risk|size|invest|bet|stake|worth)/.test(ctx)) continue;
