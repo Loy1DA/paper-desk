@@ -1014,8 +1014,13 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // this one must not claim this one too: in "10% stop, 20%
       // target," the "stop" is the 10%'s word, not the 20%'s.
       if (bWords.length === 1 && prevAfterWord && bWords[0] === prevAfterWord) nearest = '';
-      const aWords = meaningful(afterTxt);
+      const aWords = meaningful(afterTxt.split(/[,;/]/)[0]);
       const afterWord = aWords.length ? aWords[0] : '';
+      // (The after-word counts only within the same clause: a
+      // comma, semicolon, or slash between the percentage and the
+      // word means the word belongs to the NEXT number — "target
+      // 20%, stop 10%" must not hear "stop" for the 20% (round 11).
+      // Splitting the after-text at the first separator does this.)
       // "Sell 50% at 20%": a portion riding on a sell verb, with the
       // real level following after "at" — drop the portion.
       if (['sell', 'trim', 'cut', 'reduce'].includes(nearest) && /^\s*at\s+[+-]?[\d.]+\s*%/.test(afterTxt)) { prevAfterWord = ''; continue; }
