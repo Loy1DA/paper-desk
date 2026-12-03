@@ -67,9 +67,10 @@ price come from it:
 
 - **Endpoint:** `GET /coins/markets` (vs_currency=usd, order=market_cap_desc,
   24h price-change percentage), proxied through `server.js` at `/api/markets`.
-  The screener universe is the **top 250** tokens by market cap: the server
-  pages CoinGecko 100 rows at a time and merges them, and the screener's
-  search box filters that loaded set client-side by name or symbol.
+  The screener universe is the **top 100** tokens by market cap (a single
+  CoinGecko page), rendered 25 rows at a time with a "Show more" button so
+  the rest of the page stays a short scroll away; the screener's search
+  box filters that loaded set client-side by name or symbol.
 - **Solana focus:** the "Solana ecosystem only" toggle re-queries the same
   endpoint with `category=solana-ecosystem`.
 - **What it drives:** the screener table (price, 24h change, 24h volume,
