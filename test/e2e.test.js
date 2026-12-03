@@ -1423,6 +1423,14 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run16("planVerdictFor('Target +20%, stop -10%', 0.25, 100)") === 'past target' &&
     run16("planVerdictFor('stop 10%, target 20%', -0.15, 100)") === 'through stop' &&
     run16("planVerdictFor('stop 10%, target 20%', 0.25, 100)") === 'past target');
+  check('with no punctuation, the label in front of the next percentage belongs to it (round 12)',
+    run16("planVerdictFor('target 20% stop 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('target 20% stop 10%', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('stop 10% target 20%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('stop 10% target 20%', 0.25, 100)") === 'past target');
+  check('"take profit" after a percentage is its target, and "stop loss" is never reused (round 12)',
+    run16("planVerdictFor('10% stop loss, 20% take profit', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('10% stop loss, 20% take profit', 0.25, 100)") === 'past target');
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
