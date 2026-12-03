@@ -66,7 +66,7 @@ function buildContext(seed) {
   let timer = null;
   const sandbox = {
     console,
-    TextEncoder, URL, Blob, setTimeout, clearTimeout,
+    TextEncoder, URL, Blob, setTimeout, clearTimeout, AbortController,
     setInterval: (fn, ms) => { timer = { fn, ms }; return 1; },
     clearInterval: () => {},
     localStorage: {
@@ -273,8 +273,8 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
 
   t.setFetch(async () => ({ ok: true, json: async () => ({ stubbed: true, stubReason: 'CoinGecko responded 429', source: 'STUB', fetchedAt: new Date().toISOString(), markets: [coin('solana', 'Solana', 'sol', 0, 0)] }) }));
   await run('loadMarkets()');
-  check('429 stub → rate-limit message in banner', getEl('stub-banner-text').innerHTML.includes('429'));
-  check('stub data disables nothing in render (rows still listed)', getEl('screener-body').innerHTML.includes('Solana'));
+  check('429 stub with a good list on screen → last good list kept, banner says so (full-product audit)',
+    getEl('stub-banner-text').innerHTML.includes('last good prices') && getEl('screener-body').innerHTML.includes('Surge Token'));
 
   t.setFetch(async () => ({ ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [] }) }));
   await run('loadMarkets()');
@@ -1491,8 +1491,8 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await submit19();
   check('the trade is stamped with the slot fetched at confirm',
     run19("state.log.filter(e => e.type === 'open').slice(-1)[0].slot") === 424242);
-  check('…and the log labels it "Solana slot observed"',
-    g19('log-list').innerHTML.includes('Solana slot observed'));
+  check('…and the log labels it "Solana slot reading"',
+    g19('log-list').innerHTML.includes('Solana slot reading'));
   t19.setFetch(fetch19); // /api/solana quiet again → next stamp is blank, never reused
   run19("openTradeModal('stal')");
   g19('f-size').value = '100'; g19('f-reason').value = ''; g19('f-exit').value = '';
