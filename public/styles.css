@@ -77,3 +77,6 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .fresh-grill { color: var(--accent); border-color: var(--accent); }
 .fresh-eaten { color: #f0d48a; border-color: var(--flag); background: #3a2d04; }
 footer { border-top: 1px solid var(--line); padding: 1rem 1.5rem 2rem; color: var(--muted); font-size: .85rem; text-align: center; }
+.sell-q { margin: .2rem 0 .4rem; }
+.sell-custom { display: inline-flex; align-items: center; gap: .35rem; }
+#f-sell-pct { width: 4.5rem; }
