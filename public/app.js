@@ -48,11 +48,25 @@ function bookWrite(coin) {
 }
 function priceOf(coinId) {
   const live = markets.find((m) => m.id === coinId);
-  if (live) return { price: live.current_price, fresh: true, inList: true };
+  if (live) {
+    // In the list is only "fresh" if the list itself is: the last
+    // SUCCESSFUL load must be inside the freshness window. After a
+    // failed refresh the page keeps showing the last good prices —
+    // labeled as such — but once the window passes they no longer
+    // count as fresh for sells or buys (audit round 4).
+    const listFresh = Date.now() - marketsFetchedAt <= PRICE_FRESH_MS;
+    return { price: live.current_price, fresh: listFresh, inList: true };
+  }
   const b = priceBook[coinId];
   if (b) return { price: b.price, fresh: Date.now() - b.at <= PRICE_FRESH_MS, inList: false };
   return { price: null, fresh: false, inList: false };
 }
+// Coins found through global search live here — tradeable, priced in
+// the book, but NEVER pushed into the screener's markets list, so a
+// search can never pollute the view on screen (audit round 4).
+let searchCoins = {};
+const tradeCoin = (id) => markets.find((m) => m.id === id) || searchCoins[id] || null;
+let marketsFetchedAt = 0; // when the current list was successfully loaded
 let marketsBenchmark = null; // Bitcoin's 24h % change, pinned across views (see loadMarkets)
 let marketsView = null;      // the ecosystem view the CURRENT list was loaded with
 let marketsStubbed = false;
@@ -226,6 +240,7 @@ async function loadMarkets() {
     markets = payload.markets || [];
     marketsStubbed = Boolean(payload.stubbed);
     marketsError = false;
+    marketsFetchedAt = Date.now();
     marketsView = solanaOnly;
     if (!marketsStubbed) for (const c of markets) bookWrite(c);
     // Pin the Bitcoin benchmark across views: the server attaches it
@@ -265,6 +280,8 @@ async function loadMarkets() {
     // A failed load keeps the last good list AND the price book —
     // erasing them made held positions unsellable and fake-flat
     // (audit round 3). Only a first-ever failure has nothing to keep.
+    // The kept list is marked stale: it still prices positions (as
+    // "last known") but no longer counts as fresh for sells.
     marketsError = true;
     if (!markets.length) {
       marketsStubbed = true;
@@ -508,7 +525,8 @@ const STABLECOIN_IDS = new Set(['tether', 'usd-coin', 'dai', 'binance-usd', 'tru
   // that were still buyable, incl. the Solana-ecosystem list's.
   'ripple-usd', 'global-dollar', 'usd1-wlfi', 'falcon-finance', 'united-stables',
   'blackrock-usd-institutional-digital-liquidity-fund', 'bfusd', 'open-usd', 'usdgo',
-  'usual-usd', 'sofiusd', 'usdtb', 'usx', 'ausd', 'frax-usd', 'usd-infra']);
+  'usual-usd', 'sofiusd', 'usdtb', 'usx', 'ausd', 'frax-usd', 'usd-infra',
+  'hastra-wrapped-ylds', 'cash-4']); // WYLDS + CASH by id (round 4 spec — ids preferred over symbols)
 const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'PYUSD', 'USDE', 'USDS', 'FRAX', 'LUSD', 'USDD', 'GHO', 'CRVUSD',
   'RLUSD', 'USDG', 'USD1', 'USDF', 'BFUSD', 'USDGO', 'SOFIUSD', 'USDTB', 'USX', 'AUSD', 'FRXUSD', 'USD.INFRA', 'USD0']);
 const isStablecoin = (c) => STABLECOIN_IDS.has(c.id) || STABLECOIN_SYMBOLS.has(String(c.symbol || '').toUpperCase());
@@ -522,12 +540,12 @@ const isStablecoin = (c) => STABLECOIN_IDS.has(c.id) || STABLECOIN_SYMBOLS.has(S
 // at a made-up price. Now, unrealized P&L and equity all read this
 // one function, so the three can never disagree.
 function positionValue(p) {
-  const { price, inList } = priceOf(p.coinId);
+  const { price, inList, fresh } = priceOf(p.coinId);
   const now = price != null ? price : (p.lastPrice != null ? p.lastPrice : null);
   if (now == null) return { now: null, stale: false, missing: true, pnl: 0, pnlPct: 0 };
   return {
     now,
-    stale: !inList,
+    stale: !inList || !fresh,
     missing: false,
     pnl: (now - p.entryPrice) * p.qty,
     pnlPct: p.entryPrice ? ((now - p.entryPrice) / p.entryPrice) * 100 : 0,
@@ -618,7 +636,7 @@ function csvCell(v) {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 function logToCsv() {
-  const head = ['timestamp', 'type', 'symbol', 'name', 'size_usd', 'price', 'pnl_usd', 'sell_pct', 'hold_seconds', 'plan_verdict', 'solana_slot', 'wallet', 'reason', 'exit_plan', 'flags'];
+  const head = ['timestamp', 'type', 'symbol', 'name', 'size_usd', 'price', 'pnl_usd', 'sell_pct', 'hold_seconds', 'plan_verdict', 'solana_slot_observed', 'wallet', 'reason', 'exit_plan', 'flags'];
   const rows = state.log.map((e) => [
     new Date(e.ts).toISOString(), e.type, e.symbol, e.name,
     e.sizeUsd, e.price, e.type === 'close' ? e.pnl : '',
@@ -825,7 +843,7 @@ function renderLog() {
         <span><strong>${e.type === 'open' ? 'OPEN' : 'CLOSE'} ${esc(e.symbol.toUpperCase())}</strong>
         ${(e.flags || []).map((f) => `<span class="flag" title="${esc(f)}">${esc(f.split(' — ')[0].replace(/^⚑\s*/, ''))}</span>`).join('')}</span>
         <span class="muted">${new Date(e.ts).toLocaleString()} · ${fmtUsd(e.sizeUsd, 0)} @ ${fmtPrice(e.price)}
-        ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : 'muted'}">${fmtUsd(e.pnl)}</span>${e.sellPct && e.sellPct < 100 ? ` · sold ${e.sellPct}%` : ''}` : ''}${e.slot ? ` · slot ${Number(e.slot).toLocaleString('en-US')}` : ''}${e.wallet ? ` · wallet ${esc(shortWallet(e.wallet))}` : ''}</span>
+        ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : 'muted'}">${fmtUsd(e.pnl)}</span>${e.sellPct && e.sellPct < 100 ? ` · sold ${e.sellPct}%` : ''}` : ''}${e.slot ? ` · Solana slot observed ${Number(e.slot).toLocaleString('en-US')}` : ''}${e.wallet ? ` · wallet ${esc(shortWallet(e.wallet))}` : ''}</span>
       </div>
       <p><strong>Reason:</strong> ${esc(e.reason) || '—'}</p>
       <p><strong>Exit plan:</strong> ${esc(e.exitPlan) || '—'}</p>
@@ -965,8 +983,15 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
     const value = parseFloat(m[2]);
     if (isNaN(value)) continue;
     if (m[3] === '%') {
+      // "Cut 10% of the position" names a PORTION, not a stop: when
+      // the words after the number are "of the position / bag /
+      // holding," the percentage is never flipped into a stop
+      // (audit round 4). "Exit if down 10%" still flips — nothing
+      // follows it but the exit itself.
+      const after = text.slice(re.lastIndex, re.lastIndex + 24).toLowerCase();
+      const isPortion = /^\s*of the (position|bag|holding)\b/.test(after);
       let frac = value / 100;
-      if (frac > 0 && /(down|drop|stop|cut|loss|lose)/.test(ctx)) frac = -frac;
+      if (!isPortion && frac > 0 && /(down|drop|stop|cut|loss|lose)/.test(ctx)) frac = -frac;
       candidates.push(frac);
     } else if (m[1] === '$' && entryPrice > 0) {
       if (/(risk|size|invest|bet|stake|worth)/.test(ctx)) continue;
@@ -1340,13 +1365,19 @@ function updateSizeHint() {
       (pct > OVERSIZED_LINE * 100 ? ' Over the 20% oversized line: one trade that can sink the account.' : '');
   // With a size typed, the banner can also judge size-based flags
   // (sizing up after a loss) — still before the trade is confirmed.
-  const coin = markets.find((m) => m.id === document.getElementById('f-coin-id').value);
+  const coin = tradeCoin(document.getElementById('f-coin-id').value);
   if (coin) showModalFlags(computeOpenFlags(coin, Date.now(), size > 0 ? size : undefined));
 }
 
 function openTradeModal(coinId) {
-  const coin = markets.find((m) => m.id === coinId);
-  if (!coin || isStablecoin(coin)) return;
+  const coin = tradeCoin(coinId);
+  if (!coin) return;
+  if (isStablecoin(coin)) {
+    // Say why — a silent no-open reads as a dead button, worst of all
+    // from a search result (audit round 4).
+    alert('This is a stablecoin pegged to $1, so there is nothing to paper-trade.');
+    return;
+  }
   form.reset();
   clearChip();
   document.getElementById('f-coin-id').value = coin.id;
@@ -1461,7 +1492,7 @@ function closePosition(positionId) {
   modal.classList.remove('hidden');
 }
 
-form.addEventListener('submit', (ev) => {
+form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const side = document.getElementById('f-side').value;
   // The reason is optional: typed text wins, then the selected chip,
@@ -1469,16 +1500,22 @@ form.addEventListener('submit', (ev) => {
   const reason = document.getElementById('f-reason').value.trim() || selectedChip;
   const exitPlan = document.getElementById('f-exit').value.trim();
   const now = Date.now();
+  // The slot stamped on this trade is fetched AT CONFIRM — never a
+  // reused reading, never invented; a failed fetch leaves it blank
+  // (audit round 4). It is an observed network height, not a
+  // transaction, and the log labels it that way.
+  const slotAtConfirm = await fetchSlotAtConfirm();
 
   if (side === 'open') {
     const coinId = document.getElementById('f-coin-id').value;
-    const coin = markets.find((m) => m.id === coinId);
+    const coin = tradeCoin(coinId);
     const sizeUsd = parseFloat(document.getElementById('f-size').value);
     // No silent refusals (audit round 3): if the coin fell out of the
     // price list while the box was open, or prices are placeholders,
     // the buy says why instead of just not happening.
     if (!coin) { alert('That token is not in the current price list anymore — refresh prices and pick it again.'); return; }
     if (marketsStubbed) { alert('Prices are placeholders right now (the live feed is unreachable), so buys are paused — a fill at a placeholder price would fake the trade. Hit Refresh prices and try again.'); return; }
+    if (!priceOf(coin.id).fresh) { alert(`No fresh price for ${coin.name} right now — the prices on screen are the last good ones and too old to trade on, so buys are paused until a live price lands. Hit Refresh prices and try again.`); return; }
     if (!(sizeUsd > 0)) return;
     if (sizeUsd > state.cash) { alert(`Not enough paper cash — you have ${fmtUsd(state.cash)}.`); return; }
     const flags = computeOpenFlags(coin, now, sizeUsd);
@@ -1514,7 +1551,7 @@ form.addEventListener('submit', (ev) => {
       });
     }
     state.cash -= sizeUsd;
-    state.log.push({ ts: now, type: 'open', symbol: coin.symbol, name: coin.name, sizeUsd, price: coin.current_price, reason, exitPlan, flags, slot: solanaSlot, wallet: walletKey });
+    state.log.push({ ts: now, type: 'open', symbol: coin.symbol, name: coin.name, sizeUsd, price: coin.current_price, reason, exitPlan, flags, slot: slotAtConfirm, wallet: walletKey });
   } else {
     const p = state.positions.find((x) => x.id === document.getElementById('f-coin-id').value);
     if (!p) return;
@@ -1557,7 +1594,7 @@ form.addEventListener('submit', (ev) => {
       if (lot.qty <= 1e-12) p.lots.shift();
     }
     const holdMs = sellQty > 0 ? weightedHold / sellQty : now - p.openedAt;
-    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs, flags: closeFlags, planVerdict, sellPct: pctSold, openReasonCat: reasonCategory(p.reason), slot: solanaSlot, wallet: walletKey });
+    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs, flags: closeFlags, planVerdict, sellPct: pctSold, openReasonCat: reasonCategory(p.reason), slot: slotAtConfirm, wallet: walletKey });
     if (pctSold >= 100) {
       state.positions = state.positions.filter((x) => x.id !== p.id);
     } else {
@@ -1640,7 +1677,9 @@ async function runGlobalSearch(q) {
     const results = (d.results || []).filter((r) => !markets.find((mk) => mk.id === r.id));
     if (!results.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
     box.innerHTML = '<p class="muted small">Beyond the top 100 — live from CoinGecko search:</p>' + results.map((r) =>
-      `<div class="search-row"><span><strong>${esc(r.name)}</strong> <span class="muted">${esc((r.symbol || '').toUpperCase())}</span>${r.market_cap_rank ? ` <span class="muted small">· rank #${r.market_cap_rank}</span>` : ''}</span><button type="button" class="btn btn-small" data-search-buy="${esc(r.id)}">Paper buy</button></div>`).join('');
+      `<div class="search-row"><span><strong>${esc(r.name)}</strong> <span class="muted">${esc((r.symbol || '').toUpperCase())}</span>${r.market_cap_rank ? ` <span class="muted small">· rank #${r.market_cap_rank}</span>` : ''}</span>${isStablecoin({ id: r.id, symbol: r.symbol })
+        ? '<span class="muted small">Stablecoin — pegged to $1, nothing to trade</span>'
+        : `<button type="button" class="btn btn-small" data-search-buy="${esc(r.id)}">Paper buy</button>`}</div>`).join('');
     box.classList.remove('hidden');
     box.querySelectorAll('[data-search-buy]').forEach((b) =>
       b.addEventListener('click', () => buySearchResult(b.dataset.searchBuy)));
@@ -1654,7 +1693,7 @@ async function buySearchResult(coinId) {
     const coin = (payload.markets || [])[0];
     if (!coin || payload.stubbed) { alert('Could not load a live price for that token — try again in a moment.'); return; }
     bookWrite(coin);
-    if (!markets.find((mk) => mk.id === coin.id)) markets.push(coin);
+    searchCoins[coin.id] = coin; // tradeable + priced, but never in the screener's list
     openTradeModal(coin.id);
   } catch { alert('Could not load a live price for that token — check your connection and try again.'); }
 }
@@ -1892,6 +1931,17 @@ walletBtn.addEventListener('click', async () => {
 // the product's record — not just as a header line. Silent when the
 // RPC is unreachable — no placeholder numbers, ever.
 let solanaSlot = null;
+// One fresh slot reading, taken at the moment a trade is confirmed —
+// used only as that trade's stamp. Null on any failure (the stamp is
+// left blank rather than reusing an old reading).
+async function fetchSlotAtConfirm() {
+  try {
+    const res = await fetch('/api/solana');
+    if (!res.ok) return null;
+    const d = await res.json();
+    return d && d.slot != null ? d.slot : null;
+  } catch { return null; }
+}
 async function loadSolana() {
   try {
     const res = await fetch('/api/solana');
