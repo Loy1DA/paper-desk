@@ -998,15 +998,19 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // portion — never a target, never a stop (audit rounds 4–6).
       // Decided from the words tied to THIS number, never from words
       // earlier in the plan (round 8):
-      const beforeTxt = text.slice(Math.max(0, m.index - 32), m.index).toLowerCase();
-      const afterTxt = text.slice(re.lastIndex, re.lastIndex + 28).toLowerCase();
+      // Use the text between the previous number and this one, and
+      // everything after this one. A 32-character window can start
+      // inside a word ("stop" -> "p") and make the next number hear
+      // an earlier "loss".
+      const beforeTxt = ctx.toLowerCase();
+      const afterTxt = text.slice(re.lastIndex).toLowerCase();
       // Shape 1: "cut the position by 10%" — the portion verb owns
       // the shape, so it drops even under a "Stop loss:" heading.
       if (/(sell|selling|sold|cut|cutting|trim|trimming|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt)) { prevLabelWords = []; continue; }
       // The nearest MEANINGFUL words on both sides — small glue
       // words (at, by, of, the, if, it…) are skipped, so "stop loss
       // at 10%" still hears "loss" (round 9).
-      const GLUE = ['at', 'by', 'of', 'the', 'a', 'an', 'it', 'if', 'is', 'to', 'for', 'on', 'in', 'my', 'this'];
+      const GLUE = ['at', 'by', 'of', 'the', 'a', 'an', 'it', 'if', 'is', 'to', 'for', 'on', 'in', 'my', 'this', 'most', 'and'];
       const meaningful = (t) => (t.match(/[a-z]+/g) || []).filter((w) => !GLUE.includes(w));
       // Before: this number's nearest meaningful word — minus the
       // previous number's trailing label, which must not be reused:
@@ -1029,11 +1033,25 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       const segTokens = [];
       { const wre = /[a-z]+/g; let wm; while ((wm = wre.exec(seg))) { if (!GLUE.includes(wm[0])) segTokens.push({ w: wm[0], end: wre.lastIndex }); } }
       let afterWord = segTokens.length ? segTokens[0].w : '';
-      const STOP_AFTER = ['stop', 'loss', 'losses', 'drop', 'down', 'downside', 'below'];
-      const TARGET_AFTER = ['target', 'profit', 'gain', 'up', 'upside', 'above'];
-      if (afterWord && (STOP_AFTER.includes(afterWord) || TARGET_AFTER.includes(afterWord))
-        && /^\s*[+-]?[\d.]+\s*%/.test(seg.slice(segTokens[0].end))) afterWord = '';
-      const takeProfit = segTokens.length >= 2 && segTokens[0].w === 'take' && segTokens[1].w === 'profit';
+      const STOP_AFTER = ['stop', 'loss', 'losses', 'drop', 'down', 'downside', 'below', 'sl'];
+      const TARGET_AFTER = ['target', 'profit', 'gain', 'up', 'upside', 'above', 'tp'];
+      // "take profit" after this number is a target, unless that pair
+      // is sitting in front of the NEXT percentage.
+      let takeProfit = segTokens.length >= 2 && segTokens[0].w === 'take' && segTokens[1].w === 'profit';
+      const beforeIsLabel = ['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'target', 'profit', 'up', 'rise', 'rises', 'gain', 'cut', 'sl', 'tp'].includes(nearest);
+      const followedByNextPercent = (end) => /^[\s|\-–—:]*(?:(?:at|by|of|the|a|an|and)\s+)*[$]?[+-]?[\d.]+\s*%/.test(seg.slice(end));
+      const labelEnd = (() => {
+        if (!segTokens.length) return -1;
+        // Two-word labels: "stop loss", "take profit".
+        if (segTokens.length >= 2 && segTokens[0].w === 'stop' && ['loss', 'losses'].includes(segTokens[1].w)) return segTokens[1].end;
+        if (takeProfit) return segTokens[1].end;
+        return segTokens[0].end;
+      })();
+      const afterIsNextNumbersLabel = labelEnd >= 0 && followedByNextPercent(labelEnd) && beforeIsLabel;
+      if (afterIsNextNumbersLabel) {
+        afterWord = '';
+        takeProfit = false;
+      }
       // This number's label, remembered for the next one: the
       // segment's words up to any hand-off word (a stop/target word
       // directly followed by a percentage belongs to that one).
@@ -1044,7 +1062,7 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       }
       // "Sell 50% at 20%": a portion riding on a sell verb, with the
       // real level following after "at" — drop the portion.
-      if (['sell', 'trim', 'cut', 'reduce'].includes(nearest) && /^\s*at\s+[+-]?[\d.]+\s*%/.test(afterTxt)) { prevLabelWords = []; continue; }
+      if ((['sell', 'selling', 'trim', 'trimming', 'cut', 'cutting', 'reduce', 'exit', 'close'].includes(nearest) || (nearest === 'out' && bWords.includes('scale'))) && /^\s*at\s+[+-]?[\d.]+\s*%/.test(afterTxt)) { prevLabelWords = []; continue; }
       const namesPortion = /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt);
       // The word AFTER the number beats the word before it (round
       // 10): "stop at 20% profit" is a target — and the pair "take
@@ -1055,9 +1073,9 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       if (takeProfit) cls = 'target';
       else if (STOP_AFTER.includes(afterWord)) cls = 'stop';
       else if (TARGET_AFTER.includes(afterWord)) cls = 'target';
-      else if (['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown'].includes(nearest)
+      else if (['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'sl'].includes(nearest)
         || (nearest === 'cut' && !namesPortion)) cls = 'stop';
-      else if (['target', 'profit', 'up', 'rise', 'rises', 'gain'].includes(nearest)) cls = 'target';
+      else if (['target', 'profit', 'up', 'rise', 'rises', 'gain', 'tp'].includes(nearest)) cls = 'target';
       prevLabelWords = labelWords;
       // "N% of the position" is a portion UNLESS a stop or target
       // word governs it — "10% of the position" drops, "down 10% of
