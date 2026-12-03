@@ -1,5 +1,5 @@
 'use strict';
-/* Paper Desk — front end.
+/* UvU Trades — front end.
  * Paper trading + decision log. Habits are measured from behavior —
  * timing, sizing, exits — not from testimony: the reason is optional.
  * State lives in localStorage.
@@ -8,7 +8,7 @@
 
 // ---------------- state ----------------
 const START_CASH = 10_000;
-const LS_KEY = 'paperdesk.v1';
+const LS_KEY = 'uvutrades.v1';
 
 const defaultState = () => ({
   cash: START_CASH,
@@ -597,7 +597,7 @@ const REPORT_URL = 'https://paper-desk-tc1w.onrender.com/';
 
 function reportToText() {
   const r = habitReport();
-  const lines = ['Paper Desk — Habit Report'];
+  const lines = ['UvU Trades — Habit Report'];
   lines.push(`Trades taken: ${r.trades} · Closed trades: ${r.closed} · Win rate: ${r.winRate == null ? '—' : Math.round(r.winRate) + '%'} · Realized P&L: ${fmtUsd(r.realized)}`);
   lines.push(`Payoff ratio: ${r.payoffRatio == null ? '—' : r.payoffRatio.toFixed(2)} · Turnover: ${r.turnover.toFixed(1)}× your starting account · Clean trades: ${r.cleanTrades} of ${r.trades}`);
   lines.push(r.score == null
@@ -888,7 +888,7 @@ walletBtn.addEventListener('click', async () => {
     return;
   }
   try {
-    const message = `Paper Desk login proof\nWallet: ${pubkey}\nTime: ${new Date().toISOString()}`;
+    const message = `UvU Trades login proof\nWallet: ${pubkey}\nTime: ${new Date().toISOString()}`;
     const encoded = new TextEncoder().encode(message);
     const { signature } = await provider.signMessage(encoded, 'utf8');
     const sigPreview = Array.from(signature.slice(0, 8)).map((b) => b.toString(16).padStart(2, '0')).join('');
