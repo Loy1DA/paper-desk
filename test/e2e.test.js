@@ -1360,8 +1360,14 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
 
   // ---- audit round 4 (Grok, 2026-12-03): stale lists, "cut … of the
   // position", the last two Solana dollar tokens ----
-  check('"I will cut 10% of the position" is a portion, not a stop — a deep loss is not "through stop"',
-    run16("planVerdictFor('I will cut 10% of the position', -0.2, 100)") === 'unstopped loss');
+  check('a portion is dropped entirely — "cut 10% of the position" earns no verdict at any exit',
+    run16("planVerdictFor('I will cut 10% of the position', -0.2, 100)") === null &&
+    run16("planVerdictFor('I will cut 10% of the position', 0.15, 100)") === null);
+  check('…in every portion shape: of my position, of my bag, of this holding, cut the position by',
+    run16("planVerdictFor('I will cut 10% of my position', -0.15, 100)") === null &&
+    run16("planVerdictFor('cut 10% of my bag', -0.15, 100)") === null &&
+    run16("planVerdictFor('cut 10% of this holding', -0.15, 100)") === null &&
+    run16("planVerdictFor('I will cut the position by 10%', -0.15, 100)") === null);
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
@@ -1369,6 +1375,8 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('WYLDS and CASH are blocked by their CoinGecko ids',
     run16("isStablecoin({ id: 'hastra-wrapped-ylds', symbol: 'wylds' })") === true &&
     run16("isStablecoin({ id: 'cash-4', symbol: 'cash' })") === true);
+  check('USDT0 is blocked by id',
+    run16("isStablecoin({ id: 'usdt0', symbol: 'usdt0' })") === true);
   // A failed refresh marks the kept list stale: positions still price
   // (last known), but sells pause until a refresh succeeds again.
   const t19 = buildContext();
@@ -1397,6 +1405,9 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run19('positionValue(state.positions[0]).stale') === true &&
     run19('sellAvailability(state.positions[0]).ok') === false &&
     g19('positions-body').innerHTML.includes('Sell — no live price'));
+  check('…and the positions note tells the too-old story, not the off-list one',
+    g19('positions-note').textContent.includes('too old to sell on') &&
+    !g19('positions-note').textContent.includes('not in the list on screen'));
   run19("openTradeModal('stal')");
   g19('f-size').value = '100'; g19('f-reason').value = ''; g19('f-exit').value = '';
   await submit19();
@@ -1425,6 +1436,35 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await submit19();
   check('when the slot fetch fails, the stamp is blank — not the old slot reused',
     run19("state.log.filter(e => e.type === 'open').slice(-1)[0].slot") === null);
+
+  // ---- audit round 5 (Grok, 2026-12-03): one confirm, one trade ----
+  const t20 = buildContext();
+  const g20 = t20.getEl, run20 = t20.run;
+  let releaseSlot = null;
+  t20.setFetch(async (url) => {
+    if (url.includes('/api/solana')) return new Promise((res) => { releaseSlot = () => res({ ok: true, json: async () => ({ slot: 777, epoch: 1, tps: 2000 }) }); });
+    if (url.includes('/api/markets')) return { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('duo', 'Duo', 'duo', 10, 0)] }) };
+    return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  });
+  await tick();
+  await run20('loadMarkets()');
+  run20("openTradeModal('duo')");
+  g20('f-size').value = '500'; g20('f-reason').value = ''; g20('f-exit').value = '';
+  const click1 = g20('trade-form')._handlers.submit({ preventDefault() {} });
+  const click2 = g20('trade-form')._handlers.submit({ preventDefault() {} }); // second click while the slot fetch is in flight
+  check('the submit button is disabled while a confirm is in flight', g20('trade-submit').disabled === true);
+  releaseSlot();
+  await click1; await click2;
+  check('two clicks during the slot fetch record exactly one trade',
+    run20("state.log.filter(e => e.type === 'open').length") === 1 && run20('state.positions.length') === 1 && run20('state.cash') === 9500);
+  check('the button is re-enabled afterwards', g20('trade-submit').disabled === false);
+  run20("openTradeModal('duo')");
+  g20('f-size').value = '100'; g20('f-reason').value = ''; g20('f-exit').value = '';
+  const click3 = g20('trade-form')._handlers.submit({ preventDefault() {} });
+  releaseSlot();
+  await click3;
+  check('a later confirm still works (the lock is not left set)',
+    run20("state.log.filter(e => e.type === 'open').length") === 2);
 
   // (e) wallet session: remembered at verify, restored on boot, cleared on disconnect
   const t18 = buildContext();
