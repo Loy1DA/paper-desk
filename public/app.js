@@ -525,7 +525,7 @@ const STABLECOIN_IDS = new Set(['tether', 'usd-coin', 'dai', 'binance-usd', 'tru
   // that were still buyable, incl. the Solana-ecosystem list's.
   'ripple-usd', 'global-dollar', 'usd1-wlfi', 'falcon-finance', 'united-stables',
   'blackrock-usd-institutional-digital-liquidity-fund', 'bfusd', 'open-usd', 'usdgo',
-  'usual-usd', 'sofiusd', 'usdtb', 'usx', 'ausd', 'frax-usd', 'usd-infra',
+  'usual-usd', 'sofiusd', 'usdtb', 'usx', 'ausd', 'frax-usd', 'usd-infra', 'usdt0',
   'hastra-wrapped-ylds', 'cash-4']); // WYLDS + CASH by id (round 4 spec — ids preferred over symbols)
 const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'PYUSD', 'USDE', 'USDS', 'FRAX', 'LUSD', 'USDD', 'GHO', 'CRVUSD',
   'RLUSD', 'USDG', 'USD1', 'USDF', 'BFUSD', 'USDGO', 'SOFIUSD', 'USDTB', 'USX', 'AUSD', 'FRXUSD', 'USD.INFRA', 'USD0']);
@@ -607,10 +607,20 @@ function renderPositions() {
     // The note matches the rows exactly: a priced position is "last
     // known," an unpriced one is "no price seen yet" — never both
     // stories at once (audit round 3).
-    const staleN = state.positions.filter((p) => positionValue(p).stale).length;
+    const staleList = state.positions
+      .map((p) => ({ v: positionValue(p), po: priceOf(p.coinId) }))
+      .filter((x) => x.v.stale);
     const missingN = state.positions.filter((p) => positionValue(p).missing).length;
+    // Two different stale stories (audit round 5): off-list but the
+    // book price is still fresh (sells stay open) vs a price too old
+    // to sell on, in the list or not (sells paused). One sentence for
+    // both was wrong twice when an on-screen list aged out.
+    const freshOffList = staleList.filter((x) => !x.po.inList && x.po.fresh).length;
+    const tooOld = staleList.filter((x) => !x.po.fresh).length;
     const parts = [];
-    if (staleN) parts.push(`${staleN} position${staleN === 1 ? '' : 's'} not in the list on screen — showing the last known price; sells stay open while that price is fresh.`);
+    if (freshOffList) parts.push(`${freshOffList} position${freshOffList === 1 ? '' : 's'} not in the list on screen — showing the last known price; sells stay open while that price is fresh.`);
+    if (tooOld) parts.push(`${tooOld} position${tooOld === 1 ? '' : 's'} showing the last known price — too old to sell on; sells are paused until a live price lands.`);
+    if (missingN) parts.push(`${missingN} position${missingN === 1 ? '' : 's'} with no price seen yet — counted in equity at cost until a price lands.`);
     if (missingN) parts.push(`${missingN} position${missingN === 1 ? '' : 's'} with no price seen yet — counted in equity at cost until a price lands.`);
     note.textContent = parts.join(' ');
   }
@@ -983,15 +993,19 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
     const value = parseFloat(m[2]);
     if (isNaN(value)) continue;
     if (m[3] === '%') {
-      // "Cut 10% of the position" names a PORTION, not a stop: when
-      // the words after the number are "of the position / bag /
-      // holding," the percentage is never flipped into a stop
-      // (audit round 4). "Exit if down 10%" still flips — nothing
-      // follows it but the exit itself.
-      const after = text.slice(re.lastIndex, re.lastIndex + 24).toLowerCase();
-      const isPortion = /^\s*of the (position|bag|holding)\b/.test(after);
+      // A percentage that names HOW MUCH of the bag to sell is a
+      // portion — never a target, never a stop (audit rounds 4–5).
+      // Two shapes: "cut 10% of the/my/this position|bag|holding"
+      // (the words after the number) and "cut the position by 10%"
+      // (the words before it).
+      const beforeTxt = text.slice(Math.max(0, m.index - 32), m.index).toLowerCase();
+      const afterTxt = text.slice(re.lastIndex, re.lastIndex + 28).toLowerCase();
+      const isPortion =
+        /^\s*of (the|my|this) (position|bag|holding)\b/.test(afterTxt) ||
+        /(cut|trim|sell|sold)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt);
+      if (isPortion) continue;
       let frac = value / 100;
-      if (!isPortion && frac > 0 && /(down|drop|stop|cut|loss|lose)/.test(ctx)) frac = -frac;
+      if (frac > 0 && /(down|drop|stop|cut|loss|lose)/.test(ctx)) frac = -frac;
       candidates.push(frac);
     } else if (m[1] === '$' && entryPrice > 0) {
       if (/(risk|size|invest|bet|stake|worth)/.test(ctx)) continue;
@@ -1492,8 +1506,27 @@ function closePosition(positionId) {
   modal.classList.remove('hidden');
 }
 
+let confirmInFlight = false;
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
+  // One confirm, one trade (audit round 5): the handler waits on the
+  // slot fetch before it writes anything, and an unlocked button let
+  // a second click spend or sell twice. The flag is set BEFORE the
+  // wait and cleared on every way out — refusals included — by the
+  // finally, so a refused trade never locks the next real one.
+  if (confirmInFlight) return;
+  confirmInFlight = true;
+  const submitBtn = document.getElementById('trade-submit');
+  submitBtn.disabled = true;
+  try {
+    await runConfirm();
+  } finally {
+    confirmInFlight = false;
+    submitBtn.disabled = false;
+  }
+});
+
+async function runConfirm() {
   const side = document.getElementById('f-side').value;
   // The reason is optional: typed text wins, then the selected chip,
   // then an honest empty string. Habits are measured from behavior.
@@ -1607,7 +1640,7 @@ form.addEventListener('submit', async (ev) => {
   modal.classList.add('hidden');
   showModalFlags([]);
   renderAccount(); renderPositions(); renderLog();
-});
+}
 
 document.getElementById('copy-report-btn').addEventListener('click', async () => {
   const btn = document.getElementById('copy-report-btn');
