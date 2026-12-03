@@ -51,7 +51,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // Simple, visible heuristics — deliberately transparent, not a black box.
 const REVENGE_WINDOW_MS = 30 * 60 * 1000;  // re-enter same coin <30 min after a losing close
 const FOMO_WINDOW_MS = 10 * 60 * 1000;     // re-opening the same token <10 min after closing it
-const FOMO_SURGE_PCT = 8;                  // buying a coin already up >8% in 24h
+const FOMO_SURGE_PCT = 8;                  // chasing green: 24h move beating Bitcoin's by >8 points (raw >8% when BTC data is absent)
+const OVERSIZED_LINE = 0.20;               // one open over 20% of account equity = oversized position
 const ESCALATION_WINDOW_MS = 30 * 60 * 1000; // sizing up <30 min after a closing trade
 const TOP_ZONE = 0.98;    // buying at >= 98% of the 7-day high = buying the top
 const BOTTOM_ZONE = 1.02; // exiting at <= 102% of the 7-day low = selling the bottom
@@ -66,30 +67,46 @@ function sparkPrices(coin) {
   return raw.length >= 2 ? raw : [];
 }
 
-// sizeUsd is optional: the pre-trade banner can only judge size once the
-// trader has typed one; the submit path always passes it.
+// Account equity right now: cash plus open positions at live prices.
+// The yardstick for the oversized-position flag — size is judged against
+// the whole account, not against the cash that happens to be idle.
+function accountEquity() {
+  const openValue = state.positions.reduce((sum, p) => {
+    const coin = markets.find((m) => m.id === p.coinId);
+    return sum + p.qty * (coin ? coin.current_price : p.entryPrice);
+  }, 0);
+  return state.cash + openValue;
+}
+
+// Every flag carries its evidence — the measured numbers that fired it —
+// so the user can check the math instead of taking the app's word for it.
 function computeOpenFlags(coin, now, sizeUsd) {
   const flags = [];
+  const minsAgo = (ts) => Math.max(0, Math.round((now - ts) / 60000));
   const lastClose = state.lastCloseByCoin[coin.id];
   if (lastClose && lastClose.pnl < 0 && now - lastClose.ts < REVENGE_WINDOW_MS) {
-    flags.push('⚑ Possible revenge trade — you closed this token at a loss less than 30 minutes ago.');
+    flags.push(`⚑ Possible revenge trade — you closed this token at a loss (${fmtUsd(lastClose.pnl)}) ${minsAgo(lastClose.ts)} min ago. Same token, fresh wound: is this the plan, or the feeling?`);
   }
   const lc = state.lastClose;
   if (sizeUsd > 0 && lc && lc.pnl < 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
-    flags.push('⚑ Sizing up after a loss — this trade is bigger than the one you just closed in the red. Doubling down, or a new plan?');
+    flags.push(`⚑ Sizing up after a loss — this ${fmtUsd(sizeUsd, 0)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 0)} you closed in the red ${minsAgo(lc.ts)} min ago. Doubling down, or a new plan?`);
   }
   if (sizeUsd > 0 && lc && lc.pnl > 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
-    flags.push('⚑ Sizing up after a win — this trade is bigger than the one you just closed in profit. House money is still your money.');
+    flags.push(`⚑ Sizing up after a win — this ${fmtUsd(sizeUsd, 0)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 0)} you closed in profit ${minsAgo(lc.ts)} min ago. House money is still your money.`);
   }
   const spark = sparkPrices(coin);
   if (spark.length && coin.current_price >= TOP_ZONE * Math.max(...spark)) {
-    flags.push('⚑ Bought the top — this token is within 2% of its 7-day high. The move already happened without you; what makes it continue?');
+    const high = Math.max(...spark);
+    flags.push(`⚑ Bought the top — this token is at ${(coin.current_price / high * 100).toFixed(1)}% of its 7-day high (${fmtPrice(high)}). The move already happened without you; what makes it continue?`);
   }
-  if (state.positions.some((p) => p.coinId === coin.id && coin.current_price < p.entryPrice)) {
-    flags.push("⚑ Averaging down — you're adding to a position that's already underwater. New information, or refusing to be wrong?");
+  const underwater = state.positions.find((p) => p.coinId === coin.id && coin.current_price < p.entryPrice);
+  if (underwater) {
+    const pctUnder = ((underwater.entryPrice - coin.current_price) / underwater.entryPrice) * 100;
+    flags.push(`⚑ Averaging down — you're adding to a position that's ${pctUnder.toFixed(1)}% underwater. New information, or refusing to be wrong?`);
   }
   if (trendingCoinIds.has(coin.id)) {
-    flags.push("⚑ Herd check — this token is trending right now. Your idea, or the crowd's?");
+    const rank = trendingRank.get(coin.id);
+    flags.push(`⚑ Herd check — this token is ${rank ? `#${rank} on today's most-searched list` : 'trending right now'}. Your idea, or the crowd's?`);
   }
   // Rapid re-entry means one thing: you closed THIS token and jumped
   // straight back in. A losing close is already covered by the sharper
@@ -97,10 +114,28 @@ function computeOpenFlags(coin, now, sizeUsd) {
   // buys of OTHER tokens are not re-entry at all — building a basket is
   // not a habit fault; pace belongs to the turnover/tilt metrics.
   if (lastClose && lastClose.pnl >= 0 && now - lastClose.ts < FOMO_WINDOW_MS) {
-    flags.push("⚑ Rapid re-entry — you closed this token less than 10 minutes ago and you're already back in. FOMO check: is this the plan, or the feeling?");
+    flags.push(`⚑ Rapid re-entry — you closed this token ${minsAgo(lastClose.ts)} min ago (${fmtUsd(lastClose.pnl)} P&L) and you're already back in. FOMO check: is this the plan, or the feeling?`);
   }
-  if ((coin.price_change_percentage_24h ?? 0) > FOMO_SURGE_PCT) {
-    flags.push(`⚑ Chasing green — this token is already up ${fmtPct(coin.price_change_percentage_24h)} in 24h.`);
+  if (sizeUsd > 0) {
+    const equity = accountEquity();
+    if (equity > 0 && sizeUsd / equity > OVERSIZED_LINE) {
+      const pct = Math.round((sizeUsd / equity) * 100);
+      flags.push(`⚑ Oversized position — this trade is ${pct}% of your whole account in one token. One position shouldn't be able to sink the account.`);
+    }
+  }
+  // Chasing green is market-relative: the token's 24h move has to beat
+  // Bitcoin's by the full surge margin. On a day the whole market rips,
+  // nobody gets flagged for the weather. Without BTC in the loaded set
+  // (test fixtures), the raw threshold applies.
+  const chg = coin.price_change_percentage_24h ?? 0;
+  const btc = markets.find((m) => m.id === 'bitcoin');
+  if (btc && coin.id !== 'bitcoin') {
+    const btcChg = btc.price_change_percentage_24h ?? 0;
+    if (chg - btcChg > FOMO_SURGE_PCT) {
+      flags.push(`⚑ Chasing green — this token is up ${fmtPct(chg)} in 24h while Bitcoin is at ${fmtPct(btcChg)}. You're buying the part that's already stretched.`);
+    }
+  } else if (chg > FOMO_SURGE_PCT) {
+    flags.push(`⚑ Chasing green — this token is already up ${fmtPct(chg)} in 24h.`);
   }
   return flags;
 }
@@ -114,7 +149,8 @@ function computeCloseFlags(position, exitPrice) {
   const coin = markets.find((m) => m.id === position.coinId);
   const spark = sparkPrices(coin);
   if (spark.length && exitPrice <= BOTTOM_ZONE * Math.min(...spark)) {
-    flags.push("⚑ Sold the bottom — you exited within 2% of this token's 7-day low. Panic, or a plan?");
+    const low = Math.min(...spark);
+    flags.push(`⚑ Sold the bottom — you exited at ${fmtPrice(exitPrice)}, within 2% of this token's 7-day low (${fmtPrice(low)}). Panic, or a plan?`);
   }
   return flags;
 }
@@ -184,6 +220,9 @@ let cookingLoading = false;
 // you the crowd also notices when you buy straight off it. Empty whenever
 // the kitchen is quiet or has not spoken yet.
 let trendingCoinIds = new Set();
+// Rank of each trending coin (1 = most searched), for the herd flag's
+// evidence line. Built from the same payload, in payload order.
+let trendingRank = new Map();
 
 function renderCooking(payload) {
   const list = document.getElementById('cooking-list');
@@ -210,9 +249,10 @@ async function loadCooking() {
     const res = await fetch('/api/cooking');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
-    trendingCoinIds = new Set((payload.specials || [])
-      .filter((s) => s && s.kind === 'coin' && s.coinId)
-      .map((s) => s.coinId));
+    const coinSpecials = (payload.specials || [])
+      .filter((s) => s && s.kind === 'coin' && s.coinId);
+    trendingCoinIds = new Set(coinSpecials.map((s) => s.coinId));
+    trendingRank = new Map(coinSpecials.map((s, i) => [s.coinId, i + 1]));
     renderCooking(payload);
     src.textContent = payload.quiet
       ? 'Nothing new is trending right now.'
@@ -465,8 +505,8 @@ function fmtHold(ms) {
 // fair sample of both before it says anything. Returns the sentence, or
 // null when the pattern does not apply. Shared by the log section and the
 // Habit Report.
-function dispositionSentence() {
-  const closes = state.log.filter((e) => e.type === 'close' && typeof e.holdMs === 'number');
+function dispositionSentence(entries = state.log) {
+  const closes = entries.filter((e) => e.type === 'close' && typeof e.holdMs === 'number');
   const wins = closes.filter((e) => e.pnl > 0);
   const losses = closes.filter((e) => e.pnl < 0);
   if (wins.length >= 2 && losses.length >= 2) {
@@ -485,10 +525,10 @@ function dispositionSentence() {
 // the worst window holds at least 3. Returns {count, closeTs} or null.
 const TILT_WINDOW_MS = 30 * 60 * 1000;
 const TILT_MIN_OPENS = 3;
-function tiltPattern() {
-  const opens = state.log.filter((e) => e.type === 'open');
+function tiltPattern(entries = state.log) {
+  const opens = entries.filter((e) => e.type === 'open');
   let worst = null;
-  for (const c of state.log) {
+  for (const c of entries) {
     if (c.type !== 'close' || !(c.pnl < 0)) continue;
     const n = opens.filter((o) => o.ts > c.ts && o.ts <= c.ts + TILT_WINDOW_MS).length;
     if (n >= TILT_MIN_OPENS && (!worst || n > worst.count)) worst = { count: n, closeTs: c.ts };
@@ -496,16 +536,90 @@ function tiltPattern() {
   return worst;
 }
 
-function tiltSentence() {
-  const w = tiltPattern();
+function tiltSentence(entries = state.log) {
+  const w = tiltPattern(entries);
   if (!w) return null;
   return `Pattern noticed: a tilt window — ${w.count} trades within 30 minutes of a losing close (${new Date(w.closeTs).toLocaleString()}). After a loss, the next half hour is where accounts leak.`;
+}
+
+// Behavior pattern (aggregate): martingale escalation — after losing
+// closes, the trader answers each new loss with a BIGGER trade. A run is
+// the sequence of opens that each answer a distinct losing close (a
+// second open answering the SAME loss is a parallel bet, not a re-bet;
+// a winning close ends the run). The pattern fires when a run holds
+// three strictly rising sizes in a row.
+function martingalePattern(entries = state.log) {
+  const runs = [];
+  let run = [];
+  let runCloseTs = null; // the losing close the current run is answering
+  let lastClose = null;  // {ts, pnl} of the most recent close seen
+  for (const e of entries) {
+    if (e.type === 'close') {
+      lastClose = { ts: e.ts, pnl: e.pnl };
+      if (e.pnl >= 0) { if (run.length) runs.push(run); run = []; runCloseTs = null; }
+      continue;
+    }
+    if (e.type !== 'open') continue;
+    if (lastClose && lastClose.pnl < 0 && runCloseTs !== lastClose.ts) {
+      run.push(e.sizeUsd);
+      runCloseTs = lastClose.ts;
+    }
+  }
+  if (run.length) runs.push(run);
+  for (const r of runs) {
+    for (let i = 0; i + 2 < r.length; i++) {
+      if (r[i] < r[i + 1] && r[i + 1] < r[i + 2]) return { sizes: [r[i], r[i + 1], r[i + 2]] };
+    }
+  }
+  return null;
+}
+
+function martingaleSentence(entries = state.log) {
+  const m = martingalePattern(entries);
+  if (!m) return null;
+  return `Pattern noticed: martingale escalation — after losses, your trade size kept climbing (${m.sizes.map((s) => fmtUsd(s, 0)).join(' → ')}). Raising the bet doesn't raise the odds.`;
+}
+
+// Behavior pattern (aggregate): the pace break — a burst of trading far
+// faster than the trader's OWN usual pace. Needs enough history to know
+// what "usual" is (8+ opens) and a naturally unhurried baseline (median
+// gap of 30+ minutes), so a fast trader is never flagged for simply
+// being themselves.
+const PACE_MIN_OPENS = 8;
+const PACE_WINDOW_MS = 30 * 60 * 1000;
+const PACE_MIN_MEDIAN_GAP_MS = 30 * 60 * 1000;
+const PACE_MIN_BURST = 4;
+function pacePattern(entries = state.log) {
+  const opens = entries.filter((e) => e.type === 'open');
+  if (opens.length < PACE_MIN_OPENS) return null;
+  const gaps = [];
+  for (let i = 1; i < opens.length; i++) gaps.push(opens[i].ts - opens[i - 1].ts);
+  const median = gaps.slice().sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+  if (!(median >= PACE_MIN_MEDIAN_GAP_MS)) return null;
+  let worst = null;
+  for (let i = 0; i < opens.length; i++) {
+    const inWindow = opens.filter((o) => o.ts >= opens[i].ts && o.ts <= opens[i].ts + PACE_WINDOW_MS);
+    if (inWindow.length >= PACE_MIN_BURST && (!worst || inWindow.length > worst.count)) {
+      worst = {
+        count: inWindow.length,
+        spanMin: Math.max(1, Math.round((inWindow[inWindow.length - 1].ts - opens[i].ts) / 60000)),
+        medianGapMs: median,
+      };
+    }
+  }
+  return worst;
+}
+
+function paceSentence(entries = state.log) {
+  const p = pacePattern(entries);
+  if (!p) return null;
+  return `Pattern noticed: a pace break — ${p.count} trades in ${p.spanMin} minutes, when your usual pace is one trade every ${fmtHold(p.medianGapMs)}. Speed is a decision too.`;
 }
 
 function renderPatterns() {
   const el = document.getElementById('log-patterns');
   if (!el) return;
-  const sentences = [dispositionSentence(), tiltSentence()].filter(Boolean);
+  const sentences = [dispositionSentence(), tiltSentence(), martingaleSentence(), paceSentence()].filter(Boolean);
   el.innerHTML = sentences.map(esc).join('<br>');
 }
 
@@ -548,13 +662,25 @@ const FLAG_TYPES = [
   { label: 'Averaging down', deduction: 4, test: (f) => f.includes('Averaging down') },
   { label: 'Sold the bottom', deduction: 4, test: (f) => f.includes('Sold the bottom') },
   { label: 'Herd checks', deduction: 3, test: (f) => f.includes('Herd check') },
+  // The one scaled rule: points grow with the share of the account at
+  // risk, recomputed from the percentage printed in the flag itself so
+  // the text and the deduction can never disagree.
+  { label: 'Oversized positions', deduction: 2, test: (f) => f.includes('Oversized position'),
+    pointsOf: (f) => {
+      const m = f.match(/(\d+)% of your whole account/);
+      if (!m) return 2;
+      return Math.min(10, Math.max(2, Math.round((Number(m[1]) / 100 - OVERSIZED_LINE) * 50)));
+    } },
 ];
 const OTHER_FLAG_DEDUCTION = 2;
 const PATTERN_DEDUCTIONS = [
   { label: 'Disposition effect', deduction: 8 },
   { label: 'Tilt window', deduction: 6 },
+  { label: 'Martingale escalation', deduction: 6 },
+  { label: 'Pace break', deduction: 4 },
 ];
 const SCORE_MIN_TRADES = 3; // the score stays silent until there is a sample
+const SCORE_WINDOW_OPENS = 20; // the score grades the LAST 20 opens — older trades age out
 
 function flagTypeOf(flag) {
   for (const t of FLAG_TYPES) if (t.test(flag)) return t.label;
@@ -563,6 +689,85 @@ function flagTypeOf(flag) {
 function deductionOf(label) {
   const t = FLAG_TYPES.find((x) => x.label === label);
   return t ? t.deduction : OTHER_FLAG_DEDUCTION;
+}
+function pointsOfFlag(flag) {
+  const t = FLAG_TYPES.find((x) => x.label === flagTypeOf(flag));
+  if (t && t.pointsOf) return t.pointsOf(flag);
+  return t ? t.deduction : OTHER_FLAG_DEDUCTION;
+}
+
+// The entries a slice of opens "owns": those opens, plus every close at
+// or after the slice's first open (and before endTs, when given). Close
+// flags and patterns are judged inside the same span, so a slice's
+// score is self-contained and comparable to any other slice's.
+function sliceEntries(opensSlice, endTs) {
+  if (!opensSlice.length) return [];
+  const start = opensSlice[0].ts;
+  const openSet = new Set(opensSlice);
+  return state.log.filter((e) =>
+    e.ts >= start && (endTs == null || e.ts < endTs) &&
+    (e.type === 'close' || openSet.has(e)));
+}
+
+// Habit Score over one slice of history: 100 minus published deductions
+// — every flag instance at its weight (the oversized rule at its scaled
+// weight), each pattern at most once. Null below the minimum sample.
+function scoreFor(entries, openCount) {
+  if (openCount < SCORE_MIN_TRADES) return null;
+  const byType = new Map();
+  for (const e of entries) {
+    for (const f of e.flags || []) {
+      const label = flagTypeOf(f);
+      const cur = byType.get(label) || { type: label, count: 0, points: 0 };
+      cur.count++;
+      cur.points += pointsOfFlag(f);
+      byType.set(label, cur);
+    }
+  }
+  const order = [...FLAG_TYPES.map((t) => t.label), 'Other'];
+  const deductions = order.filter((l) => byType.get(l)).map((l) => byType.get(l));
+  const patternChecks = [
+    ['Disposition effect', dispositionSentence(entries)],
+    ['Tilt window', tiltSentence(entries)],
+    ['Martingale escalation', martingaleSentence(entries)],
+    ['Pace break', paceSentence(entries)],
+  ];
+  for (const [label, sentence] of patternChecks) {
+    if (sentence) {
+      deductions.push({ type: label, count: 1, points: PATTERN_DEDUCTIONS.find((p) => p.label === label).deduction });
+    }
+  }
+  const total = deductions.reduce((s, d) => s + d.points, 0);
+  return { value: Math.max(0, 100 - total), deductions };
+}
+
+// Reason category of an open, shared by the trade-mix line and the
+// reason split. A typed reason matching a chip label counts as that
+// chip; any other typed text is "written"; none is "unlabelled".
+function reasonCategory(reason) {
+  const r = (reason || '').trim();
+  if (r === 'Following my plan') return 'plan';
+  if (r === 'News') return 'news';
+  if (r === 'Gut feeling') return 'gut feeling';
+  if (r === 'Just trying it') return 'trying it';
+  if (r === '') return 'unlabelled';
+  return 'written';
+}
+
+// Exit-plan verdict, stamped on a close at submit time: parse the
+// position's stated exit plan for percentages (first positive = target,
+// first negative = stop) and judge the exit's P&L % against them.
+// Returns null when the plan carries no numbers — unmeasurable plans
+// are never judged. Reported, never scored.
+function planVerdictFor(exitPlan, pnlFrac) {
+  const nums = [...String(exitPlan || '').matchAll(/([+-]?\d+(?:\.\d+)?)\s*%/g)].map((m) => parseFloat(m[1]));
+  if (!nums.length) return null;
+  const target = nums.find((n) => n > 0);
+  const stop = nums.find((n) => n < 0);
+  const pct = pnlFrac * 100;
+  if (stop !== undefined && pct < stop - 0.5) return 'through stop';
+  if (target !== undefined && pct > target + 0.5) return 'past target';
+  return 'on plan';
 }
 
 function habitReport() {
@@ -592,22 +797,91 @@ function habitReport() {
   const turnover = state.log.reduce((s, e) => s + (e.sizeUsd || 0), 0) / START_CASH;
   const cleanTrades = opens.filter((e) => !(e.flags || []).length).length;
 
-  const disposition = dispositionSentence();
-  const tilt = tiltSentence();
+  // The score's window: the last SCORE_WINDOW_OPENS opens and the
+  // closes inside their span. Patterns displayed in the report are the
+  // window's patterns — the same ones the score deducted for.
+  const windowOpens = opens.slice(-SCORE_WINDOW_OPENS);
+  const windowEntries = sliceEntries(windowOpens);
+  const disposition = dispositionSentence(windowEntries);
+  const tilt = tiltSentence(windowEntries);
+  const martingale = martingaleSentence(windowEntries);
+  const pace = paceSentence(windowEntries);
 
-  // Habit Score: 100 minus published deductions — every flag instance at
-  // its table weight, each pattern at most once. Shown only with a real
-  // sample (3+ opens); the deduction list is printed, never hidden.
-  let score = null;
-  if (opens.length >= SCORE_MIN_TRADES) {
-    const deductions = flagsByType.map((f) => ({
-      type: f.type, count: f.count, points: f.count * deductionOf(f.type),
-    }));
-    if (disposition) deductions.push({ type: 'Disposition effect', count: 1, points: PATTERN_DEDUCTIONS[0].deduction });
-    if (tilt) deductions.push({ type: 'Tilt window', count: 1, points: PATTERN_DEDUCTIONS[1].deduction });
-    const total = deductions.reduce((s, d) => s + d.points, 0);
-    score = { value: Math.max(0, 100 - total), deductions };
+  // Habit Score: rolling, over the window only — a grade the trader can
+  // always win back from where they stand. Deductions printed in full.
+  const score = scoreFor(windowEntries, windowOpens.length);
+  if (score) score.windowOpens = windowOpens.length;
+
+  // You vs You: the most recent opens scored against the opens right
+  // before them, same machinery both sides. Needs 6+ opens so each side
+  // holds the 3-open minimum.
+  let uvu = null;
+  if (opens.length >= 6) {
+    const priorCount = Math.min(10, Math.floor(opens.length / 2));
+    const recentCount = Math.min(10, opens.length - priorCount);
+    const priorOpens = opens.slice(opens.length - priorCount - recentCount, opens.length - recentCount);
+    const recentOpens = opens.slice(opens.length - recentCount);
+    const priorScore = scoreFor(sliceEntries(priorOpens, recentOpens[0].ts), priorOpens.length);
+    const recentScore = scoreFor(sliceEntries(recentOpens), recentOpens.length);
+    if (priorScore && recentScore) {
+      uvu = {
+        recent: recentScore.value, prior: priorScore.value,
+        delta: recentScore.value - priorScore.value,
+        recentCount, priorCount,
+      };
+    }
   }
+
+  // Clean-trade streaks: the one positive measure. Current run of
+  // flag-free opens, and the best run on record.
+  let cleanStreak = 0;
+  for (let i = opens.length - 1; i >= 0; i--) {
+    if ((opens[i].flags || []).length) break;
+    cleanStreak++;
+  }
+  let bestStreak = 0, runStreak = 0;
+  for (const o of opens) {
+    runStreak = (o.flags || []).length ? 0 : runStreak + 1;
+    bestStreak = Math.max(bestStreak, runStreak);
+  }
+
+  // Plan fidelity — reported, never scored. Coverage: opens carrying a
+  // stated reason or exit plan. Reason split: realized P&L grouped by
+  // the reason category of the open that started each closed trade
+  // (FIFO match per symbol). Exit verdicts: closes stamped at submit
+  // time against their position's numeric exit plan. Quick flips:
+  // exits within 5 minutes of entry.
+  const plannedOpens = opens.filter((e) => (e.reason || '').trim() || (e.exitPlan || '').trim()).length;
+  const unmatched = new Map();
+  const splitMap = new Map();
+  for (const e of state.log) {
+    if (e.type === 'open') {
+      const q = unmatched.get(e.symbol) || [];
+      q.push(e);
+      unmatched.set(e.symbol, q);
+    } else if (e.type === 'close') {
+      const q = unmatched.get(e.symbol) || [];
+      const open = q.length ? q.shift() : null;
+      const cat = open ? reasonCategory(open.reason) : 'unlabelled';
+      const cur = splitMap.get(cat) || { category: cat, closed: 0, pnl: 0 };
+      cur.closed++;
+      cur.pnl += e.pnl || 0;
+      splitMap.set(cat, cur);
+    }
+  }
+  const reasonSplit = [...splitMap.values()];
+  const judgedCloses = closes.filter((e) => e.planVerdict);
+  const planVerdicts = {
+    judged: judgedCloses.length,
+    onPlan: judgedCloses.filter((e) => e.planVerdict === 'on plan').length,
+    pastTarget: judgedCloses.filter((e) => e.planVerdict === 'past target').length,
+    throughStop: judgedCloses.filter((e) => e.planVerdict === 'through stop').length,
+  };
+  const timedCloses = closes.filter((e) => typeof e.holdMs === 'number');
+  const flipFlops = {
+    count: timedCloses.filter((e) => e.holdMs < 5 * 60 * 1000).length,
+    total: timedCloses.length,
+  };
 
   return {
     trades: opens.length,
@@ -621,9 +895,18 @@ function habitReport() {
     turnover,
     cleanTrades,
     score,
+    uvu,
+    cleanStreak,
+    bestStreak,
+    plannedOpens,
+    reasonSplit,
+    planVerdicts,
+    flipFlops,
     mix: tradeMixText(),
     disposition,
     tilt,
+    martingale,
+    pace,
   };
 }
 
@@ -637,15 +920,34 @@ function reportToText() {
   lines.push(r.score == null
     ? 'Habit score: not enough trades yet (3 minimum)'
     : `Habit score: ${r.score.value}/100`);
+  if (r.score && r.trades > r.score.windowOpens) {
+    lines.push(`(Score covers your last ${r.score.windowOpens} opens — older trades age out.)`);
+  }
   if (r.score && r.score.deductions.length) {
     lines.push('Deductions: ' + r.score.deductions.map((d) => `${d.type} ×${d.count} — −${d.points}`).join('; '));
   }
+  if (r.uvu) {
+    lines.push(`You vs You: last ${r.uvu.recentCount} opens scored ${r.uvu.recent} vs ${r.uvu.prior} for the ${r.uvu.priorCount} before (${r.uvu.delta >= 0 ? '+' : ''}${r.uvu.delta})`);
+  }
+  lines.push(`Clean-trade streak: ${r.cleanStreak} (best ${r.bestStreak})`);
   lines.push(r.flagsTotal
     ? `Habit flags: ${r.flagsTotal} (${r.flagsByType.map((f) => `${f.type}: ${f.count}`).join(', ')})`
     : 'Habit flags: 0');
   if (r.mix) lines.push(r.mix);
+  lines.push(`Stated a plan on ${r.plannedOpens} of ${r.trades} opens`);
+  if (r.reasonSplit.length) {
+    lines.push('Results by reason: ' + r.reasonSplit.map((s) => `${s.category}: ${s.closed} closed, ${fmtUsd(s.pnl)}`).join(' · '));
+  }
+  if (r.planVerdicts.judged) {
+    lines.push(`Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} ran past the target, ${r.planVerdicts.throughStop} fell through the stop)`);
+  }
+  if (r.flipFlops.total) {
+    lines.push(`Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} exits came within 5 minutes of entry`);
+  }
   if (r.disposition) lines.push(r.disposition);
   if (r.tilt) lines.push(r.tilt);
+  if (r.martingale) lines.push(r.martingale);
+  if (r.pace) lines.push(r.pace);
   lines.push(REPORT_URL);
   return lines.join('\n');
 }
@@ -667,9 +969,27 @@ function renderReport() {
   const scoreHtml = r.score == null
     ? '<p>Habit score: not enough trades yet (3 minimum)</p>'
     : `<div class="report-score"><span class="label">Habit score</span><strong class="score-big">${r.score.value}</strong><span class="muted"> / 100</span></div>` +
+      (r.trades > r.score.windowOpens
+        ? `<p class="muted small">Score covers your last ${r.score.windowOpens} opens — older trades age out.</p>`
+        : '') +
       (r.score.deductions.length
         ? `<p class="muted small">Deductions: ${r.score.deductions.map((d) => `${esc(d.type)} ×${d.count} — −${d.points}`).join(' · ')}</p>`
         : '<p class="muted small">Deductions: none — a clean sheet.</p>');
+  const uvuHtml = r.uvu
+    ? `<p><strong>You vs You:</strong> last ${r.uvu.recentCount} opens <strong>${r.uvu.recent}</strong> · the ${r.uvu.priorCount} before <strong>${r.uvu.prior}</strong> · <strong class="${r.uvu.delta >= 0 ? 'pos' : 'neg'}">${r.uvu.delta >= 0 ? '+' : ''}${r.uvu.delta}</strong></p>`
+    : '';
+  const planHtml = `
+    <p class="muted small">Clean-trade streak: ${r.cleanStreak} (best ${r.bestStreak})</p>
+    <p class="muted small">Stated a plan on ${r.plannedOpens} of ${r.trades} opens</p>` +
+    (r.reasonSplit.length
+      ? `<p class="muted small">Results by reason: ${r.reasonSplit.map((s) => `${esc(s.category)}: ${s.closed} closed, <span class="${s.pnl >= 0 ? 'pos' : 'neg'}">${fmtUsd(s.pnl)}</span>`).join(' · ')}</p>`
+      : '') +
+    (r.planVerdicts.judged
+      ? `<p class="muted small">Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} past target, ${r.planVerdicts.throughStop} through stop)</p>`
+      : '') +
+    (r.flipFlops.total
+      ? `<p class="muted small">Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} exits came within 5 minutes of entry</p>`
+      : '');
   el.innerHTML = `
     <div class="report-stats">
       <div class="stat"><span class="label">Trades taken</span><strong>${r.trades}</strong></div>
@@ -679,12 +999,16 @@ function renderReport() {
       <div class="stat"><span class="label">Payoff ratio</span><strong>${r.payoffRatio == null ? '—' : r.payoffRatio.toFixed(2)}</strong></div>
     </div>
     ${scoreHtml}
+    ${uvuHtml}
     <p>${flagsLine}</p>
     <p class="muted small">Clean trades: ${r.cleanTrades} of ${r.trades}</p>
     <p class="muted small">Turnover: ${r.turnover.toFixed(1)}× your starting account</p>
+    ${planHtml}
     ${r.mix ? `<p class="muted small">${esc(r.mix)}</p>` : ''}
     ${r.disposition ? `<p class="pattern-line">${esc(r.disposition)}</p>` : ''}
-    ${r.tilt ? `<p class="pattern-line">${esc(r.tilt)}</p>` : ''}`;
+    ${r.tilt ? `<p class="pattern-line">${esc(r.tilt)}</p>` : ''}
+    ${r.martingale ? `<p class="pattern-line">${esc(r.martingale)}</p>` : ''}
+    ${r.pace ? `<p class="pattern-line">${esc(r.pace)}</p>` : ''}`;
 }
 
 function showFlagBanner(flags) {
@@ -817,7 +1141,8 @@ form.addEventListener('submit', (ev) => {
     state.realized += pnl;
     state.lastCloseByCoin[p.coinId] = { ts: now, pnl };
     state.lastClose = { ts: now, pnl, sizeUsd: p.qty * p.entryPrice }; // entry size, for the sizing-up check
-    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: closeFlags });
+    const planVerdict = planVerdictFor(p.exitPlan, p.entryPrice ? pnl / (p.qty * p.entryPrice) : 0);
+    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: closeFlags, planVerdict });
     state.positions = state.positions.filter((x) => x.id !== p.id);
   }
 
