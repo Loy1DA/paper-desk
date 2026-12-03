@@ -140,7 +140,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   getEl('trade-form')._handlers.submit({ preventDefault() {} });
   check('position opened', run('state.positions.length') === 1);
   check('cash reduced by size', run('state.cash') === 7_500);
-  check('log entry written with flag attached', run('state.log.length') === 1 && run('state.log[0].flags.length') === 1);
+  check('log entry written with flags attached', run('state.log.length') === 1 && run('state.log[0].flags.length') === 2); // chasing green + oversized ($2,500 = 25% of the account)
 
   // ---- open #2 immediately, a DIFFERENT token never closed: NOT rapid
   // re-entry (Eric's catch, 2026-12-03 — re-entry needs an exit first) ----
@@ -820,14 +820,15 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   // ---- report math: payoff ratio, turnover, clean trades, Habit Score ----
   // Hand-computed history (sparklines are wide, so top/bottom stay inert;
   // rapid re-entry can only fire on a same-token rebuy after a non-loss
-  // close, so it stays out of this measurement by construction):
+  // close, and every size stays under the 20% oversized line, so both
+  // stay out of this measurement by construction):
   //   1. open A $1000 @100            flags: none (clean)
   //   2. close A @80                  P&L -200 (proceeds 800)
-  //   3. open A $2000 @80             flags: revenge (-6), sizing up after a loss (-5)
-  //   4. close A @100                 P&L +500 (proceeds 2500)
-  //   5. open B $3000 @50             flags: sizing up after a win (-4)
-  //   => score 100 - 15 = 85; payoff (500) / (200) = 2.50;
-  //      turnover (6000 opens + 3300 closes) / 10000 = 0.93; clean 1 of 3.
+  //   3. open A $1500 @80             flags: revenge (-6), sizing up after a loss (-5)
+  //   4. close A @100                 P&L +375 (proceeds 1875)
+  //   5. open B $1600 @50             flags: sizing up after a win (-4)
+  //   => score 100 - 15 = 85; payoff (375) / (200) = 1.88;
+  //      turnover (4100 opens + 2675 closes) / 10000 = 0.6775; clean 1 of 3.
   const t10 = buildContext();
   const g10 = t10.getEl, run10 = t10.run;
   let aPrice = 100;
@@ -860,7 +861,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   close10('sc-a');
   check('scripted losing close books -$200', run10('state.realized') === -200);
   run10('state.lastTradeAt = 0'); // keep rapid re-entry out of this measurement
-  const revengeOpen = open10('sc-a', 2000);
+  const revengeOpen = open10('sc-a', 1500);
   check('scripted re-entry carries exactly revenge + sizing-up-after-a-loss',
     revengeOpen.flags.length === 2 &&
     revengeOpen.flags.join(' ').includes('revenge trade') &&
@@ -869,15 +870,15 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   aPrice = 100;
   await run10('loadMarkets()');
   close10('sc-a');
-  check('scripted winning close books +$500', run10('state.realized') === 300);
+  check('scripted winning close books +$375', run10('state.realized') === 175);
   run10('state.lastTradeAt = 0');
-  const houseOpen = open10('sc-b', 3000);
+  const houseOpen = open10('sc-b', 1600);
   check('scripted third open carries exactly the house-money flag',
     houseOpen.flags.length === 1 && houseOpen.flags.join(' ').includes('Sizing up after a win'));
 
   const rep10 = run10('habitReport()');
-  check('payoff ratio is avg win over avg loss (500 / 200 = 2.5)', rep10.payoffRatio === 2.5);
-  check('turnover counts opens + closes against the starting account', Math.abs(rep10.turnover - 0.93) < 0.001);
+  check('payoff ratio is avg win over avg loss (375 / 200 = 1.88)', rep10.payoffRatio === 1.88);
+  check('turnover counts opens + closes against the starting account', Math.abs(rep10.turnover - 0.6775) < 0.001);
   check('clean trades counts flag-free opens', rep10.cleanTrades === 1 && rep10.trades === 3);
   check('habit score math is exact (100 - 6 - 5 - 4 = 85)', rep10.score && rep10.score.value === 85);
   check('deduction list is grouped by type with points',
@@ -891,14 +892,152 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g10('habit-report').innerHTML.includes('Revenge trades ×1 — −6') &&
     g10('habit-report').innerHTML.includes('Sizing up after a win ×1 — −4'));
   check('report card renders payoff ratio, turnover and clean trades',
-    g10('habit-report').innerHTML.includes('2.50') &&
-    g10('habit-report').innerHTML.includes('Turnover: 0.9× your starting account') &&
+    g10('habit-report').innerHTML.includes('1.88') &&
+    g10('habit-report').innerHTML.includes('Turnover: 0.7× your starting account') &&
     g10('habit-report').innerHTML.includes('Clean trades: 1 of 3'));
   const text10 = run10('reportToText()');
   check('report text contains the score line and deductions',
     text10.includes('Habit score: 85/100') && text10.includes('Deductions: Revenge trades ×1 — −6'));
   check('report text contains payoff ratio, turnover and clean trades',
-    text10.includes('Payoff ratio: 2.50') && text10.includes('Turnover: 0.9× your starting account') && text10.includes('Clean trades: 1 of 3'));
+    text10.includes('Payoff ratio: 1.88') && text10.includes('Turnover: 0.7× your starting account') && text10.includes('Clean trades: 1 of 3'));
+
+  // ---- measurement redesign (Eric, 2026-12-03): oversized, market-relative
+  // chasing, martingale, pace break, You vs You delta, plan fidelity ----
+  const t11 = buildContext();
+  const g11 = t11.getEl, run11 = t11.run;
+  t11.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('big', 'Big', 'big', 100, 0, [10, 500])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run11('loadMarkets()');
+  const submit11 = () => g11('trade-form')._handlers.submit({ preventDefault() {} });
+  run11("openTradeModal('big')");
+  g11('f-size').value = '3000';
+  submit11();
+  check('oversized flag fires over 20% of account, with the percentage printed',
+    run11("state.log[0].flags.join(' ')").includes('Oversized position') && run11("state.log[0].flags.join(' ')").includes('30%'));
+  check('oversized points scale with the share at risk (30% → 5)',
+    run11("pointsOfFlag(state.log[0].flags.find(f => f.includes('Oversized')))") === 5);
+
+  // Market-relative chasing: the token must beat BITCOIN by >8 points.
+  const t11b = buildContext();
+  const g11b = t11b.getEl, run11b = t11b.run;
+  t11b.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coin('bitcoin', 'Bitcoin', 'btc', 100, 10), coin('hot', 'Hot', 'hot', 50, 15), coin('hotter', 'Hotter', 'htr', 50, 20)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run11b('loadMarkets()');
+  run11b("openTradeModal('hot')");
+  check('no chasing flag when the token only matches the market weather (+15 vs BTC +10)',
+    !g11b('flag-banner').innerHTML.includes('Chasing green'));
+  run11b("openTradeModal('hotter')");
+  check('chasing flag fires on the excess move, citing Bitcoin',
+    g11b('flag-banner').innerHTML.includes('Chasing green') && g11b('flag-banner').innerHTML.includes('Bitcoin'));
+
+  // You vs You delta: 3 flagged opens, then 3 clean ones → +12.
+  const t11c = buildContext();
+  const g11c = t11c.getEl, run11c = t11c.run;
+  t11c.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coin('up', 'Up', 'up', 50, 12), coin('flat', 'Flat', 'flt', 50, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run11c('loadMarkets()');
+  const submit11c = () => g11c('trade-form')._handlers.submit({ preventDefault() {} });
+  const open11c = (id) => { run11c(`openTradeModal('${id}')`); g11c('f-size').value = '100'; submit11c(); };
+  open11c('up'); open11c('up'); open11c('up');
+  open11c('flat'); open11c('flat'); open11c('flat');
+  const uvu11 = run11c('habitReport().uvu');
+  check('You vs You delta compares the recent opens with the ones before (+12)',
+    uvu11 && uvu11.prior === 88 && uvu11.recent === 100 && uvu11.delta === 12);
+  check('report card renders the You vs You line', g11c('habit-report').innerHTML.includes('You vs You'));
+
+  // Martingale: each new loss answered with a bigger trade.
+  const t11d = buildContext();
+  const g11d = t11d.getEl, run11d = t11d.run;
+  let martPrice = 100;
+  t11d.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('mart', 'Mart', 'mrt', martPrice, 0, [1, 1000])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run11d('loadMarkets()');
+  const submit11d = () => g11d('trade-form')._handlers.submit({ preventDefault() {} });
+  const roundTrip11d = async (size, dropTo) => {
+    run11d("openTradeModal('mart')");
+    g11d('f-size').value = String(size);
+    submit11d();
+    martPrice = dropTo;
+    await run11d('loadMarkets()');
+    run11d(`closePosition('${run11d('state.positions[0].id')}')`);
+    submit11d();
+  };
+  await roundTrip11d(100, 90);   // loss
+  await roundTrip11d(200, 80);   // loss, answered bigger
+  await roundTrip11d(300, 70);   // loss, answered bigger again
+  run11d("openTradeModal('mart')");
+  g11d('f-size').value = '400';
+  submit11d();                    // third rising answer → the pattern completes
+  check('martingale pattern fires on three rising post-loss sizes',
+    (run11d('martingaleSentence()') || '').includes('martingale escalation'));
+
+  // Plan fidelity: numeric exit plans judged at the close; reason split.
+  const t11e = buildContext();
+  const g11e = t11e.getEl, run11e = t11e.run;
+  let planPrice = 100;
+  t11e.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('plany', 'Plany', 'pln', planPrice, 0, [1, 1000])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run11e('loadMarkets()');
+  const submit11e = () => g11e('trade-form')._handlers.submit({ preventDefault() {} });
+  const plannedTrip = async (exitTo) => {
+    run11e("openTradeModal('plany')");
+    g11e('chip-plan')._handlers.click();
+    g11e('f-size').value = '1000';
+    g11e('f-exit').value = 'Take profit +20%, cut at -10%.';
+    submit11e();
+    planPrice = exitTo;
+    await run11e('loadMarkets()');
+    run11e(`closePosition('${run11e('state.positions[0].id')}')`);
+    submit11e();
+    planPrice = 100;
+    await run11e('loadMarkets()');
+  };
+  await plannedTrip(125);  // +25% → past target
+  await plannedTrip(105);  // +5% → on plan
+  await plannedTrip(85);   // -15% → through stop
+  const verdicts11 = run11e('habitReport().planVerdicts');
+  check('exit-plan verdicts judge all three exits against the stated plan',
+    verdicts11.judged === 3 && verdicts11.onPlan === 1 && verdicts11.pastTarget === 1 && verdicts11.throughStop === 1);
+  const split11 = run11e('habitReport().reasonSplit');
+  check('reason split groups realized P&L by the opening reason (plan: +$150 over 3 closes)',
+    split11.length === 1 && split11[0].category === 'plan' && split11[0].closed === 3 && Math.abs(split11[0].pnl - 150) < 0.01);
+  check('plan coverage counts opens carrying a plan',
+    run11e('habitReport().plannedOpens') === 3);
+
+  // Pace break: a slow trader's burst is measured against their own pace.
+  const t12 = buildContext();
+  const g12 = t12.getEl, run12 = t12.run;
+  t12.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('pacey', 'Pacey', 'pac', 10, 0, [1, 100])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run12('loadMarkets()');
+  const submit12 = () => g12('trade-form')._handlers.submit({ preventDefault() {} });
+  for (let i = 0; i < 12; i++) {
+    run12("openTradeModal('pacey')");
+    g12('f-size').value = '50';
+    submit12();
+  }
+  run12(`(() => {
+    const base = Date.now() - 20 * 3600000;
+    state.log.forEach((e, i) => {
+      e.ts = i < 8 ? base + i * 3600000 : base + 8 * 3600000 + (i - 8) * 5 * 60000;
+    });
+  })()`);
+  check('pace break fires when a slow trader bursts (4 in 15 min vs hourly pace)',
+    (run12('paceSentence()') || '').includes('pace break'));
+  check('pace break stays silent without the burst history',
+    run12('pacePattern(state.log.slice(0, 4))') === null);
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
