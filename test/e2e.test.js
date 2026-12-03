@@ -1416,6 +1416,13 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run16("isStablecoin({ id: 'openusdt', symbol: 'usdt' })") === true &&
     run16("isStablecoin({ id: 'aquabank-btether', symbol: 'busdt' })") === true &&
     run16("isStablecoin({ id: 'evausdt', symbol: 'evausdt' })") === true);
+  check('a word after a comma or slash belongs to the next number, not this one (round 11)',
+    run16("planVerdictFor('target 20%, stop 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('target 20%, stop 10%', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('Target +20%, stop -10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Target +20%, stop -10%', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('stop 10%, target 20%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('stop 10%, target 20%', 0.25, 100)") === 'past target');
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
