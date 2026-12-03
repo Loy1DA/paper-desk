@@ -83,3 +83,12 @@ footer { border-top: 1px solid var(--line); padding: 1rem 1.5rem 2rem; color: va
 .intro-list { margin: .2rem 0 .6rem; padding-left: 1.1rem; }
 .intro-list li { margin: .2rem 0; }
 #modal-flags { margin: .6rem 0; }
+
+/* Global search results (beyond the loaded top 100) */
+.search-results { margin: 0.25rem 0 0.75rem; }
+.search-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 0.35rem 0.5rem; border: 1px solid var(--line, #2a2f3a);
+  border-radius: 8px; margin-top: 0.35rem;
+}
+button:disabled { opacity: 0.55; cursor: not-allowed; }

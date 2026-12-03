@@ -32,6 +32,7 @@
     <div class="stat"><span class="label">Habit flags</span><strong id="stat-flags">0</strong></div>
     <div class="stat"><span class="label">Habit Score</span><strong id="stat-score">—</strong></div>
     <button id="reset-btn" class="btn btn-ghost">Reset paper account</button>
+    <p id="stat-note" class="muted small"></p>
   </section>
 
   <section class="card">
@@ -44,23 +45,12 @@
     </div>
   </section>
 
-  <section class="card">
-    <div class="section-head">
-      <h2>What's Cooking</h2>
-      <span class="muted small">what people are searching for — not what to buy</span>
-    </div>
-    <p id="cooking-source" class="source-line">Checking the kitchen…</p>
-    <div id="cooking-list" class="cooking-list">
-      <p class="muted">Loading…</p>
-    </div>
-    <p class="attribution">Trending data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a>. Descriptions only — a trending search is attention, not a recommendation.</p>
-  </section>
 
   <section class="card">
     <div class="section-head">
       <h2>Screener</h2>
       <div class="controls">
-        <input type="search" id="token-search" class="search-input" placeholder="Search the top 100…" aria-label="Search tokens by name or symbol">
+        <input type="search" id="token-search" class="search-input" placeholder="Search any token — the top 100, or beyond…" aria-label="Search tokens by name or symbol">
         <span class="chip-row" role="group" aria-label="Screener view">
           <button type="button" class="chip chip-on" id="view-cap">Market cap</button>
           <button type="button" class="chip" id="view-gainers">Top gainers</button>
@@ -76,6 +66,7 @@
     </div>
     <p id="data-source" class="source-line">Loading market data…</p>
     <p id="search-count" class="muted small"></p>
+    <div id="search-results" class="search-results hidden"></div>
     <div class="table-wrap">
       <table id="screener-table">
         <thead>
@@ -124,6 +115,18 @@
     <div id="log-list" class="log-list">
       <p class="muted">No trades yet.</p>
     </div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>What's Cooking</h2>
+      <span class="muted small">what people are searching for — not what to buy</span>
+    </div>
+    <p id="cooking-source" class="source-line">Checking the kitchen…</p>
+    <div id="cooking-list" class="cooking-list">
+      <p class="muted">Loading…</p>
+    </div>
+    <p class="attribution">Trending data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a>. Descriptions only — a trending search is attention, not a recommendation.</p>
   </section>
 
 
