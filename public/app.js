@@ -130,7 +130,7 @@ async function loadMarkets() {
   if (marketsLoading) return; // a refresh (manual or timer) is already in flight
   marketsLoading = true;
   const solanaOnly = document.getElementById('solana-toggle').checked;
-  const q = solanaOnly ? '?category=solana-ecosystem&per_page=250' : '?per_page=250';
+  const q = solanaOnly ? '?category=solana-ecosystem&per_page=100' : '?per_page=100';
   const src = document.getElementById('data-source');
   src.textContent = 'Loading market data…';
   try {
@@ -158,6 +158,7 @@ async function loadMarkets() {
   } finally {
     marketsLoading = false;
   }
+  screenerShown = SCREENER_PAGE; // fresh data set → back to the first page
   renderScreener();
   renderAccount();
   renderPositions();
@@ -274,6 +275,30 @@ function sparklineSvg(coin) {
   return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${coords}" fill="none" stroke="${up ? '#3fb950' : '#f85149'}" stroke-width="1.5"/></svg>`;
 }
 
+// Screener paging: the universe is the top 100, but only SCREENER_PAGE
+// rows render at a time so the rest of the page stays a short scroll
+// away. "Show more" widens the window by one page. Searching bypasses
+// paging entirely — every match renders, as before.
+const SCREENER_PAGE = 25;
+let screenerShown = SCREENER_PAGE;
+
+function showMoreScreener() {
+  screenerShown += SCREENER_PAGE;
+  renderScreener();
+}
+
+function renderScreenerMore(totalVisible) {
+  const btn = document.getElementById('screener-more');
+  if (!btn) return;
+  const remaining = totalVisible - screenerShown;
+  if (!searchQuery() && remaining > 0) {
+    btn.textContent = `Show more tokens (${remaining} of ${totalVisible} remaining)`;
+    btn.classList.remove('hidden');
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
 function renderScreener() {
   const body = document.getElementById('screener-body');
   const visible = visibleMarkets();
@@ -282,13 +307,16 @@ function renderScreener() {
     body.innerHTML = marketsError
       ? '<tr><td colspan="8" class="muted">Market data failed to load. Check your connection and hit <strong>Refresh prices</strong> above.</td></tr>'
       : '<tr><td colspan="8" class="muted">No tokens returned for this filter right now. Try the other view or Refresh prices.</td></tr>';
+    renderScreenerMore(0);
     return;
   }
   if (!visible.length) {
     body.innerHTML = '<tr><td colspan="8" class="muted">No tokens match your search. Clear the search to see the full list.</td></tr>';
+    renderScreenerMore(0);
     return;
   }
-  body.innerHTML = visible.map((c) => `
+  const shown = searchQuery() ? visible : visible.slice(0, screenerShown);
+  body.innerHTML = shown.map((c) => `
     <tr>
       <td>${c.market_cap_rank ?? '—'}</td>
       <td><strong>${esc(c.name)}</strong> <span class="muted">${esc((c.symbol || '').toUpperCase())}</span></td>
@@ -301,6 +329,7 @@ function renderScreener() {
     </tr>`).join('');
   body.querySelectorAll('[data-trade]').forEach((btn) =>
     btn.addEventListener('click', () => openTradeModal(btn.dataset.trade)));
+  renderScreenerMore(visible.length);
 }
 
 function positionValue(p) {
@@ -834,6 +863,8 @@ document.getElementById('trade-cancel').addEventListener('click', () => {
 });
 document.getElementById('refresh-btn').addEventListener('click', loadMarkets);
 document.getElementById('token-search').addEventListener('input', renderScreener);
+const screenerMoreBtn = document.getElementById('screener-more');
+if (screenerMoreBtn) screenerMoreBtn.addEventListener('click', showMoreScreener);
 document.getElementById('solana-toggle').addEventListener('change', loadMarkets);
 document.getElementById('reset-btn').addEventListener('click', () => {
   if (!confirm('Reset the paper account and clear the decision log?')) return;
