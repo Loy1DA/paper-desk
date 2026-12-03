@@ -131,7 +131,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
 
   // ---- open #1: chasing-green flag + size hint + decision log entry ----
   run("openTradeModal('surge-token')");
-  check('chasing-green flag shown before confirming', getEl('flag-banner').innerHTML.includes('Chasing green'));
+  check('chasing-green flag shown before confirming', getEl('modal-flags').innerHTML.includes('Chasing green'));
   getEl('f-size').value = '2500';
   run('updateSizeHint()');
   check('size hint shows % of paper cash', getEl('f-size-hint').textContent.includes('25.0%'));
@@ -145,7 +145,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   // ---- open #2 immediately, a DIFFERENT token never closed: NOT rapid
   // re-entry (Eric's catch, 2026-12-03 — re-entry needs an exit first) ----
   run("openTradeModal('steady-token')");
-  check('no rapid re-entry flag on a first buy of a different token', !getEl('flag-banner').innerHTML.includes('Rapid re-entry'));
+  check('no rapid re-entry flag on a first buy of a different token', !getEl('modal-flags').innerHTML.includes('Rapid re-entry'));
   getEl('f-size').value = '1000';
   getEl('f-reason').value = 'Second planned position.';
   getEl('f-exit').value = 'Exit at +15% or -8%.';
@@ -174,7 +174,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
 
   // ---- re-enter the loser immediately: revenge-trade flag ----
   run("openTradeModal('surge-token')");
-  check('revenge-trade flag shown', getEl('flag-banner').innerHTML.includes('revenge trade'));
+  check('revenge-trade flag shown', getEl('modal-flags').innerHTML.includes('revenge trade'));
   getEl('trade-cancel')._handlers.click();
   check('cancel leaves account untouched', run('state.positions.length') === 1 && run('state.cash') === 8_500);
 
@@ -205,6 +205,13 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('sign-message is the human-readable proof', signedMessage && signedMessage.enc === 'utf8' &&
     new TextDecoder().decode(signedMessage.msg).includes('UvU Trades login proof') &&
     new TextDecoder().decode(signedMessage.msg).includes(pubkeyStr));
+  check('verified connect loads the wallet its own fresh paper account',
+    run('state.log.length') === 0 && run('state.cash') === 10000);
+  check('guest account is preserved untouched under its own key',
+    run("JSON.parse(localStorage.getItem('uvutrades.v1')).realized") === -500);
+  await clickWallet(); // the button is now Disconnect
+  check('disconnect returns to the guest account, history intact',
+    run('state.realized') === -500 && run('state.log.length') > 0 && status.textContent.includes('guest paper account'));
 
   t.sandbox.phantom = { solana: {
     connect: async () => ({ publicKey: { toString: () => pubkeyStr } }),
@@ -682,7 +689,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
 
   // Bought the top: price 99 is within 2% of the 7-day high (100)
   run7("openTradeModal('toppy')");
-  check('bought-the-top flag shown in the pre-confirm banner', g7('flag-banner').innerHTML.includes('Bought the top'));
+  check('bought-the-top flag shown in the pre-confirm banner', g7('modal-flags').innerHTML.includes('Bought the top'));
   g7('trade-cancel')._handlers.click();
   const topEntry = open7('toppy', 500);
   check('bought-the-top flag fires at 99% of the 7-day high', topEntry.flags.join(' ').includes('Bought the top'));
@@ -929,10 +936,10 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await run11b('loadMarkets()');
   run11b("openTradeModal('hot')");
   check('no chasing flag when the token only matches the market weather (+15 vs BTC +10)',
-    !g11b('flag-banner').innerHTML.includes('Chasing green'));
+    !g11b('modal-flags').innerHTML.includes('Chasing green'));
   run11b("openTradeModal('hotter')");
   check('chasing flag fires on the excess move, citing Bitcoin',
-    g11b('flag-banner').innerHTML.includes('Chasing green') && g11b('flag-banner').innerHTML.includes('Bitcoin'));
+    g11b('modal-flags').innerHTML.includes('Chasing green') && g11b('modal-flags').innerHTML.includes('Bitcoin'));
 
   // You vs You delta: 3 flagged opens, then 3 clean ones → +12.
   const t11c = buildContext();
@@ -1087,6 +1094,62 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     style13.winExits === 3 && style13.partialWins === 2);
   check('log renders the sold percentage on partial closes',
     g13('log-list').innerHTML.includes('sold 50%'));
+
+  // ---- audit fixes (Grok's pass, relayed by Eric, 2026-12-03): the coach
+  // inside the trade box, the plan kept at sell time, flat exits, partial
+  // sells arming nothing, adds merging, stablecoins untradeable ----
+  const t14 = buildContext();
+  const g14 = t14.getEl, run14 = t14.run;
+  let auditPrice = 100;
+  t14.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [
+        coinS('solx', 'SolX', 'slx', auditPrice, 0, [50, 150]),
+        coin('tether', 'Tether', 'usdt', 1, 0),
+      ] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run14('loadMarkets()');
+  const submit14 = () => g14('trade-form')._handlers.submit({ preventDefault() {} });
+  check('stablecoin row carries no Paper buy button',
+    !g14('screener-body').innerHTML.includes('data-trade="tether"') && g14('screener-body').innerHTML.includes('Stablecoin'));
+  run14("openTradeModal('tether')");
+  check('stablecoin cannot be opened for trading',
+    g14('f-coin-id').value !== 'tether' && !g14('trade-title').textContent.includes('Tether'));
+  run14("openTradeModal('solx')");
+  g14('f-size').value = '500';
+  g14('f-exit').value = 'Sell if -10%';
+  submit14();
+  const pid14 = run14('state.positions[0].id');
+  auditPrice = 51; // within 2% of the 7-day low (50)
+  await run14('loadMarkets()');
+  run14(`closePosition('${pid14}')`);
+  check('sell box keeps the exit plan from the buy', g14('f-exit').value === 'Sell if -10%');
+  check('sell box warns about selling the bottom BEFORE confirm',
+    g14('modal-flags').innerHTML.includes('Sold the bottom'));
+  auditPrice = 100;
+  await run14('loadMarkets()');
+  run14('setSellPct(50)');
+  submit14(); // flat partial sell, seconds after entry — Eric's exact case
+  const flatRep = run14('habitReport()');
+  check('flat exit is counted flat, not as a loss (win rate stays unset)',
+    flatRep.flats === 1 && flatRep.wins === 0 && flatRep.losses === 0 && flatRep.winRate === null);
+  check('a partial sell seconds after entry is not a quick flip',
+    flatRep.flipFlops.count === 0 && flatRep.flipFlops.total === 0);
+  check('close log carries the plan that was sold under',
+    run14('state.log[state.log.length - 1].exitPlan') === 'Sell if -10%');
+  run14("openTradeModal('solx')");
+  check('no rapid re-entry after a partial sell (you never left)',
+    !g14('modal-flags').innerHTML.includes('Rapid re-entry'));
+  g14('f-size').value = '500';
+  submit14();
+  check('buying a held token adds to the position instead of a second row',
+    run14('state.positions.length') === 1 && Math.abs(run14('state.positions[0].qty') - 7.5) < 1e-9);
+  run14(`closePosition('${pid14}')`);
+  submit14(); // default 100% at the entry price → flat FULL exit
+  run14("openTradeModal('solx')");
+  check('rapid re-entry arms after a FULL exit', g14('modal-flags').innerHTML.includes('Rapid re-entry'));
+  check('header stats carry the Habit Score once it exists',
+    g14('stat-score').textContent !== '—' || run14('habitReport().score') === null);
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
