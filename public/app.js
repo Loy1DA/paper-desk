@@ -9,6 +9,13 @@
 // ---------------- state ----------------
 const START_CASH = 10_000;
 const LS_KEY = 'uvutrades.v1';
+// The verified wallet's pubkey while one is connected (null = the guest
+// account). Each wallet gets its OWN paper account, stored under
+// `${LS_KEY}.<pubkey>` — connecting a wallet loads its account, and
+// disconnecting returns to the guest account. The wallet is the
+// identity; the account follows it.
+let walletKey = null;
+const activeKey = () => (walletKey ? `${LS_KEY}.${walletKey}` : LS_KEY);
 
 const defaultState = () => ({
   cash: START_CASH,
@@ -16,7 +23,8 @@ const defaultState = () => ({
   positions: [],   // {id, coinId, symbol, name, qty, entryPrice, openedAt, reason, exitPlan, flags:[]}
   log: [],         // {ts, type:'open'|'close', symbol, name, sizeUsd, price, reason, exitPlan, pnl, flags:[]}
                    // close entries also carry holdMs (close time - openedAt)
-  lastCloseByCoin: {}, // coinId -> {ts, pnl} for revenge-trade detection
+  lastCloseByCoin: {}, // coinId -> {ts, pnl} of the most recent close (any size) — revenge detection
+  lastFullCloseByCoin: {}, // coinId -> {ts, pnl} of the most recent FULL exit — rapid re-entry arms only when you actually left
   lastClose: null,     // {ts, pnl, sizeUsd} of the most recent close overall (entry size)
   lastTradeAt: 0,
 });
@@ -29,13 +37,13 @@ let marketsLoading = false; // in-flight guard for the auto-refresh timer
 
 function load() {
   try {
-    const raw = localStorage.getItem(LS_KEY);
+    const raw = localStorage.getItem(activeKey());
     if (raw) return { ...defaultState(), ...JSON.parse(raw) };
   } catch { /* corrupted storage -> fresh account */ }
   return defaultState();
 }
 function save() {
-  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
+  try { localStorage.setItem(activeKey(), JSON.stringify(state)); }
   catch { /* storage full/blocked (e.g. private mode) — the session still works in memory */ }
 }
 
@@ -108,13 +116,17 @@ function computeOpenFlags(coin, now, sizeUsd) {
     const rank = trendingRank.get(coin.id);
     flags.push(`⚑ Herd check — this token is ${rank ? `#${rank} on today's most-searched list` : 'trending right now'}. Your idea, or the crowd's?`);
   }
-  // Rapid re-entry means one thing: you closed THIS token and jumped
-  // straight back in. A losing close is already covered by the sharper
-  // revenge flag above, so this fires on non-loss closes only. Quick
-  // buys of OTHER tokens are not re-entry at all — building a basket is
-  // not a habit fault; pace belongs to the turnover/tilt metrics.
-  if (lastClose && lastClose.pnl >= 0 && now - lastClose.ts < FOMO_WINDOW_MS) {
-    flags.push(`⚑ Rapid re-entry — you closed this token ${minsAgo(lastClose.ts)} min ago (${fmtUsd(lastClose.pnl)} P&L) and you're already back in. FOMO check: is this the plan, or the feeling?`);
+  // Rapid re-entry means one thing: you FULLY closed THIS token and
+  // jumped straight back in. A losing close is already covered by the
+  // sharper revenge flag above, so this fires on non-loss closes only.
+  // A partial sell does NOT arm it — you never left the position, so
+  // adding to it isn't re-entry (audit catch, 2026-12-03: a flat 50%
+  // partial was arming a "FOMO check" on the next buy). Quick buys of
+  // OTHER tokens are not re-entry at all — building a basket is not a
+  // habit fault; pace belongs to the turnover/tilt metrics.
+  const lastFullClose = state.lastFullCloseByCoin[coin.id];
+  if (lastFullClose && lastFullClose.pnl >= 0 && now - lastFullClose.ts < FOMO_WINDOW_MS) {
+    flags.push(`⚑ Rapid re-entry — you closed this token ${minsAgo(lastFullClose.ts)} min ago (${fmtUsd(lastFullClose.pnl)} P&L) and you're already back in. FOMO check: is this the plan, or the feeling?`);
   }
   if (sizeUsd > 0) {
     const equity = accountEquity();
@@ -370,12 +382,21 @@ function renderScreener() {
       <td>${fmtBig(c.total_volume)}</td>
       <td>${fmtBig(c.market_cap)}</td>
       <td>${sparklineSvg(c)}</td>
-      <td><button class="btn btn-small" data-trade="${esc(c.id)}" ${marketsStubbed ? 'disabled title="Stub data — trading disabled"' : ''}>Paper buy</button></td>
+      <td>${isStablecoin(c)
+        ? '<span class="muted small">Stablecoin — pegged to $1, nothing to trade</span>'
+        : `<button class="btn btn-small" data-trade="${esc(c.id)}" ${marketsStubbed ? 'disabled title="Stub data — trading disabled"' : ''}>Paper buy</button>`}</td>
     </tr>`).join('');
   body.querySelectorAll('[data-trade]').forEach((btn) =>
     btn.addEventListener('click', () => openTradeModal(btn.dataset.trade)));
   renderScreenerMore(visible.length);
 }
+
+// Stablecoins sit at the top of the market-cap table but there is
+// nothing to trade — the price is the peg. They get a label, not a
+// buy button (audit catch, 2026-12-03).
+const STABLECOIN_IDS = new Set(['tether', 'usd-coin', 'dai', 'binance-usd', 'true-usd', 'first-digital-usd', 'paypal-usd', 'ethena-usde', 'sky-dollar', 'usds', 'frax', 'liquity-usd', 'usdd', 'gho', 'crvusd']);
+const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'PYUSD', 'USDE', 'USDS', 'FRAX', 'LUSD', 'USDD', 'GHO', 'CRVUSD']);
+const isStablecoin = (c) => STABLECOIN_IDS.has(c.id) || STABLECOIN_SYMBOLS.has(String(c.symbol || '').toUpperCase());
 
 function positionValue(p) {
   const coin = markets.find((m) => m.id === p.coinId);
@@ -773,7 +794,14 @@ function planVerdictFor(exitPlan, pnlFrac) {
 function habitReport() {
   const opens = state.log.filter((e) => e.type === 'open');
   const closes = state.log.filter((e) => e.type === 'close');
-  const wins = closes.filter((e) => e.pnl > 0).length;
+  // Flat exits are their own kind: an exit within a cent of break-even
+  // is neither a win nor a loss, and it stays OUT of the win rate
+  // (audit catch, 2026-12-03: one $0.00 partial made the report read
+  // "Win rate 0%"). The rate is wins over DECIDED exits only.
+  const FLAT_EPS = 0.01;
+  const wins = closes.filter((e) => e.pnl > FLAT_EPS).length;
+  const losses = closes.filter((e) => e.pnl < -FLAT_EPS).length;
+  const flats = closes.length - wins - losses;
   const winCloses = closes.filter((e) => e.pnl > 0);
   const lossCloses = closes.filter((e) => e.pnl < 0);
   const byType = new Map();
@@ -880,10 +908,15 @@ function habitReport() {
     pastTarget: judgedCloses.filter((e) => e.planVerdict === 'past target').length,
     throughStop: judgedCloses.filter((e) => e.planVerdict === 'through stop').length,
   };
+  // Quick flips count FULL exits only: a partial sell inside 5 minutes
+  // is trimming or taking profit, not a flip — you never left (audit
+  // catch, 2026-12-03: a planned 50% sell seconds after entry was
+  // counted as a flip).
   const timedCloses = closes.filter((e) => typeof e.holdMs === 'number');
+  const fullExits = timedCloses.filter((e) => !e.sellPct || e.sellPct >= 100);
   const flipFlops = {
-    count: timedCloses.filter((e) => e.holdMs < 5 * 60 * 1000).length,
-    total: timedCloses.length,
+    count: fullExits.filter((e) => e.holdMs < 5 * 60 * 1000).length,
+    total: fullExits.length,
   };
   // Exit style — measurable only because partial sells exist: of the
   // exits taken in profit, how many banked a piece and let the rest run
@@ -902,7 +935,9 @@ function habitReport() {
     trades: opens.length,
     closed: closes.length,
     wins,
-    winRate: closes.length ? (wins / closes.length) * 100 : null,
+    losses,
+    flats,
+    winRate: (wins + losses) ? (wins / (wins + losses)) * 100 : null,
     realized: state.realized,
     flagsTotal,
     flagsByType,
@@ -931,7 +966,7 @@ const REPORT_URL = 'https://paper-desk-tc1w.onrender.com/';
 function reportToText() {
   const r = habitReport();
   const lines = ['UvU Trades — Habit Report'];
-  lines.push(`Trades taken: ${r.trades} · Closed trades: ${r.closed} · Win rate: ${r.winRate == null ? '—' : Math.round(r.winRate) + '%'} · Realized P&L: ${fmtUsd(r.realized)}`);
+  lines.push(`Trades taken: ${r.trades} · Closed trades: ${r.closed} · Win rate: ${r.winRate == null ? '—' : Math.round(r.winRate) + '%'} (${r.wins}W · ${r.losses}L${r.flats ? ` · ${r.flats} flat` : ''}) · Realized P&L: ${fmtUsd(r.realized)}`);
   lines.push(`Payoff ratio: ${r.payoffRatio == null ? '—' : r.payoffRatio.toFixed(2)} · Turnover: ${r.turnover.toFixed(1)}× your starting account · Clean trades: ${r.cleanTrades} of ${r.trades}`);
   lines.push(r.score == null
     ? 'Habit score: not enough trades yet (3 minimum)'
@@ -958,7 +993,7 @@ function reportToText() {
     lines.push(`Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} ran past the target, ${r.planVerdicts.throughStop} fell through the stop)`);
   }
   if (r.flipFlops.total) {
-    lines.push(`Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} exits came within 5 minutes of entry`);
+    lines.push(`Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} full exits came within 5 minutes of entry (partial exits never count — trimming isn't a flip)`);
   }
   if (r.exitStyle.winExits) {
     lines.push(`Exit style: ${r.exitStyle.partialWins} of ${r.exitStyle.winExits} winning exits were partial (banked a piece, let the rest run); ${r.exitStyle.winExits - r.exitStyle.partialWins} sold the whole bag`);
@@ -976,6 +1011,10 @@ function renderReport() {
   if (!el) return;
   const btn = document.getElementById('copy-report-btn');
   const r = habitReport();
+  // The headline score also lives in the account stats at the top of
+  // the page — the point of the app, visible before the token list.
+  const scoreStat = document.getElementById('stat-score');
+  if (scoreStat) scoreStat.textContent = r.score ? String(r.score.value) : '—';
   if (btn) btn.disabled = r.trades === 0;
   if (!r.trades) {
     el.innerHTML = '<p class="muted">Make a few trades — your report builds itself from what you do.</p>';
@@ -1007,7 +1046,7 @@ function renderReport() {
       ? `<p class="muted small">Exit plans: ${r.planVerdicts.onPlan} of ${r.planVerdicts.judged} exits with a numeric plan landed on plan (${r.planVerdicts.pastTarget} past target, ${r.planVerdicts.throughStop} through stop)</p>`
       : '') +
     (r.flipFlops.total
-      ? `<p class="muted small">Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} exits came within 5 minutes of entry</p>`
+      ? `<p class="muted small">Quick flips: ${r.flipFlops.count} of ${r.flipFlops.total} full exits came within 5 minutes of entry (partial exits never count — trimming isn't a flip)</p>`
       : '') +
     (r.exitStyle.winExits
       ? `<p class="muted small">Exit style: ${r.exitStyle.partialWins} of ${r.exitStyle.winExits} winning exits were partial — banked a piece and let the rest run; ${r.exitStyle.winExits - r.exitStyle.partialWins} sold the whole bag</p>`
@@ -1017,6 +1056,7 @@ function renderReport() {
       <div class="stat"><span class="label">Trades taken</span><strong>${r.trades}</strong></div>
       <div class="stat"><span class="label">Closed trades</span><strong>${r.closed}</strong></div>
       <div class="stat"><span class="label">Win rate</span><strong>${r.winRate == null ? '—' : Math.round(r.winRate) + '%'}</strong></div>
+      <div class="stat"><span class="label">Exits W · L · Flat</span><strong>${r.wins} · ${r.losses} · ${r.flats}</strong></div>
       <div class="stat"><span class="label">Realized P&amp;L</span><strong class="${r.realized >= 0 ? 'pos' : 'neg'}">${fmtUsd(r.realized)}</strong></div>
       <div class="stat"><span class="label">Payoff ratio</span><strong>${r.payoffRatio == null ? '—' : r.payoffRatio.toFixed(2)}</strong></div>
     </div>
@@ -1033,10 +1073,15 @@ function renderReport() {
     ${r.pace ? `<p class="pattern-line">${esc(r.pace)}</p>` : ''}`;
 }
 
-function showFlagBanner(flags) {
-  const banner = document.getElementById('flag-banner');
-  if (!flags.length) { banner.classList.add('hidden'); return; }
-  banner.innerHTML = '<strong>Habit check before you trade:</strong><br>' + flags.map(esc).join('<br>');
+// The habit check lives INSIDE the trade box, above the confirm
+// button — a banner at the top of the page sits under the modal
+// overlay and is invisible at the only moment it matters (audit
+// catch, 2026-12-03). Same element for buys and sells.
+function showModalFlags(flags) {
+  const banner = document.getElementById('modal-flags');
+  if (!banner) return;
+  if (!flags.length) { banner.classList.add('hidden'); banner.innerHTML = ''; return; }
+  banner.innerHTML = '<strong>Habit check before you confirm:</strong><br>' + flags.map(esc).join('<br>');
   banner.classList.remove('hidden');
 }
 
@@ -1090,12 +1135,12 @@ function updateSizeHint() {
   // With a size typed, the banner can also judge size-based flags
   // (sizing up after a loss) — still before the trade is confirmed.
   const coin = markets.find((m) => m.id === document.getElementById('f-coin-id').value);
-  if (coin) showFlagBanner(computeOpenFlags(coin, Date.now(), size > 0 ? size : undefined));
+  if (coin) showModalFlags(computeOpenFlags(coin, Date.now(), size > 0 ? size : undefined));
 }
 
 function openTradeModal(coinId) {
   const coin = markets.find((m) => m.id === coinId);
-  if (!coin) return;
+  if (!coin || isStablecoin(coin)) return;
   form.reset();
   clearChip();
   document.getElementById('f-coin-id').value = coin.id;
@@ -1107,7 +1152,7 @@ function openTradeModal(coinId) {
   document.getElementById('f-sell-wrap').classList.add('hidden');
   updateSizeHint();
   // Surface habit flags BEFORE the trade can be confirmed — that's the point.
-  showFlagBanner(computeOpenFlags(coin, Date.now()));
+  showModalFlags(computeOpenFlags(coin, Date.now()));
   modal.classList.remove('hidden');
 }
 
@@ -1161,6 +1206,16 @@ if (sellPctInput) {
   });
 }
 
+// The sell box judges the exit BEFORE it happens, same as the buy
+// box: close flags (sold the bottom) render into the modal, above the
+// confirm button, instead of being recorded silently at submit.
+function updateSellFlags() {
+  const p = currentClosePosition();
+  if (!p) { showModalFlags([]); return; }
+  const { now } = positionValue(p);
+  showModalFlags(computeCloseFlags(p, now));
+}
+
 function closePosition(positionId) {
   const p = state.positions.find((x) => x.id === positionId);
   if (!p) return;
@@ -1176,10 +1231,15 @@ function closePosition(positionId) {
   setSellPct(100);
   document.getElementById('f-size').value = Math.round(p.qty * p.entryPrice);
   form.querySelector('#f-reason').value = '';
-  form.querySelector('#f-exit').value = '';
+  // The exit plan travels with the position into the sell box (audit
+  // catch, 2026-12-03: the sell box used to wipe it, so the log showed
+  // "Exit plan: —" while the report judged the exit against the plan —
+  // the two disagreed). Editable here; the log entry and the verdict
+  // both read this same field, so they can't disagree again.
+  form.querySelector('#f-exit').value = p.exitPlan || '';
   clearChip();
   updateSizeHint();
-  showFlagBanner([]);
+  updateSellFlags();
   modal.classList.remove('hidden');
 }
 
@@ -1200,10 +1260,24 @@ form.addEventListener('submit', (ev) => {
     if (sizeUsd > state.cash) { alert(`Not enough paper cash — you have ${fmtUsd(state.cash)}.`); return; }
     const flags = computeOpenFlags(coin, now, sizeUsd);
     const qty = sizeUsd / coin.current_price;
-    state.positions.push({
-      id: 'pos_' + now.toString(36), coinId: coin.id, symbol: coin.symbol, name: coin.name,
-      qty, entryPrice: coin.current_price, openedAt: now, reason, exitPlan, flags,
-    });
+    // Buying a token you already hold ADDS to that position (audit
+    // catch, 2026-12-03: a second buy used to open a duplicate row).
+    // Quantity sums, the entry price blends to the weighted average,
+    // and openedAt stays the FIRST entry's — hold time measures from
+    // when you first got in. A fresh reason or exit plan on the add
+    // replaces the old one: the latest stated intent governs the exit.
+    const existing = state.positions.find((x) => x.coinId === coin.id);
+    if (existing) {
+      existing.entryPrice = (existing.qty * existing.entryPrice + sizeUsd) / (existing.qty + qty);
+      existing.qty += qty;
+      if (reason) existing.reason = reason;
+      if (exitPlan) existing.exitPlan = exitPlan;
+    } else {
+      state.positions.push({
+        id: 'pos_' + now.toString(36) + Math.floor(Math.random() * 1e6).toString(36), coinId: coin.id, symbol: coin.symbol, name: coin.name,
+        qty, entryPrice: coin.current_price, openedAt: now, reason, exitPlan, flags,
+      });
+    }
     state.cash -= sizeUsd;
     state.log.push({ ts: now, type: 'open', symbol: coin.symbol, name: coin.name, sizeUsd, price: coin.current_price, reason, exitPlan, flags });
   } else {
@@ -1221,7 +1295,14 @@ form.addEventListener('submit', (ev) => {
     state.realized += pnl;
     state.lastCloseByCoin[p.coinId] = { ts: now, pnl };
     state.lastClose = { ts: now, pnl, sizeUsd: sellQty * p.entryPrice }; // entry size of the part sold, for the sizing-up check
-    const planVerdict = planVerdictFor(p.exitPlan, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0);
+    if (pctSold >= 100) {
+      // Only a FULL exit arms rapid re-entry — a partial sell never
+      // left the position.
+      state.lastFullCloseByCoin[p.coinId] = { ts: now, pnl };
+    }
+    // Judged against the plan as shown in the sell box (the field the
+    // log entry below also carries) — one source, no disagreement.
+    const planVerdict = planVerdictFor(exitPlan, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0);
     state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs: now - p.openedAt, flags: closeFlags, planVerdict, sellPct: pctSold, openReasonCat: reasonCategory(p.reason) });
     if (pctSold >= 100) {
       state.positions = state.positions.filter((x) => x.id !== p.id);
@@ -1233,7 +1314,7 @@ form.addEventListener('submit', (ev) => {
   state.lastTradeAt = now;
   save();
   modal.classList.add('hidden');
-  showFlagBanner([]);
+  showModalFlags([]);
   renderAccount(); renderPositions(); renderLog();
 });
 
@@ -1273,7 +1354,7 @@ document.getElementById('export-csv-btn').addEventListener('click', () => {
 });
 document.getElementById('f-size').addEventListener('input', updateSizeHint);
 document.getElementById('trade-cancel').addEventListener('click', () => {
-  modal.classList.add('hidden'); showFlagBanner([]);
+  modal.classList.add('hidden'); showModalFlags([]);
 });
 document.getElementById('refresh-btn').addEventListener('click', loadMarkets);
 document.getElementById('token-search').addEventListener('input', renderScreener);
@@ -1302,6 +1383,20 @@ const walletStatus = document.getElementById('wallet-status');
 const isUserRejection = (err) => err && (err.code === 4001 || /user (rejected|declined|cancel)/i.test(err.message || ''));
 
 walletBtn.addEventListener('click', async () => {
+  // Disconnect: back to the guest account. The wallet's account stays
+  // saved under its own key, untouched.
+  if (walletKey) {
+    save();
+    walletKey = null;
+    state = load();
+    walletBtn.textContent = 'Connect Solana Wallet';
+    walletStatus.textContent = 'Not connected — showing the guest paper account, saved in this browser.';
+    renderAccount(); renderPositions(); renderLog();
+    return;
+  }
+  // Every click visibly answers (audit catch, 2026-12-03: a click that
+  // left "Not connected" on screen read as a dead button).
+  walletStatus.textContent = 'Connecting… check your wallet.';
   const provider = getSolanaProvider();
   if (!provider) {
     walletStatus.innerHTML = 'No Solana wallet detected in this browser. Install <a href="https://phantom.app" target="_blank" rel="noopener">Phantom</a> (or another Solana wallet), then try again.';
@@ -1337,8 +1432,15 @@ walletBtn.addEventListener('click', async () => {
     const encoded = new TextEncoder().encode(message);
     const { signature } = await provider.signMessage(encoded, 'utf8');
     const sigPreview = Array.from(signature.slice(0, 8)).map((b) => b.toString(16).padStart(2, '0')).join('');
-    walletStatus.textContent = `Connected & verified: ${shortKey} (signature ${sigPreview}…)`;
-    walletBtn.textContent = 'Wallet connected ✓';
+    // Verified — the wallet becomes the identity and its own paper
+    // account loads (saved under its address; the guest account is
+    // saved first and waits, untouched, for disconnect).
+    save();
+    walletKey = pubkey;
+    state = load();
+    walletStatus.textContent = `Connected & verified: ${shortKey} (signature ${sigPreview}…) — this wallet has its own paper account, saved under its address.`;
+    walletBtn.textContent = 'Disconnect wallet';
+    renderAccount(); renderPositions(); renderLog();
   } catch (err) {
     walletStatus.textContent = isUserRejection(err)
       ? `Connected: ${shortKey}, but the signature was declined — wallet not verified. Click Connect to try signing again.`

@@ -80,3 +80,6 @@ footer { border-top: 1px solid var(--line); padding: 1rem 1.5rem 2rem; color: va
 .sell-q { margin: .2rem 0 .4rem; }
 .sell-custom { display: inline-flex; align-items: center; gap: .35rem; }
 #f-sell-pct { width: 4.5rem; }
+.intro-list { margin: .2rem 0 .6rem; padding-left: 1.1rem; }
+.intro-list li { margin: .2rem 0; }
+#modal-flags { margin: .6rem 0; }

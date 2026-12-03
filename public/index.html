@@ -23,15 +23,24 @@
 <div id="stub-banner" class="banner hidden">
   ⚠ <span id="stub-banner-text">Showing <strong>stub data</strong> — the CoinGecko API was unreachable, so prices are placeholders.</span>
 </div>
-<div id="flag-banner" class="banner banner-flag hidden"></div>
-
 <main>
   <section class="card account-card">
     <div class="stat"><span class="label">Paper cash</span><strong id="stat-cash">—</strong></div>
     <div class="stat"><span class="label">Equity (cash + positions)</span><strong id="stat-equity">—</strong></div>
     <div class="stat"><span class="label">Realized P&amp;L</span><strong id="stat-realized">—</strong></div>
     <div class="stat"><span class="label">Habit flags</span><strong id="stat-flags">0</strong></div>
+    <div class="stat"><span class="label">Habit Score</span><strong id="stat-score">—</strong></div>
     <button id="reset-btn" class="btn btn-ghost">Reset paper account</button>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Habit report</h2>
+      <button id="copy-report-btn" class="btn btn-ghost btn-small">Copy report</button>
+    </div>
+    <div id="habit-report">
+      <p class="muted">Make a few trades — your report builds itself from what you do.</p>
+    </div>
   </section>
 
   <section class="card">
@@ -97,11 +106,12 @@
         <button id="export-csv-btn" class="btn btn-ghost btn-small">Export log (CSV)</button>
       </div>
     </div>
-    <p class="muted">Every paper trade is written here — and judged by behavior, not testimony:
-    the log flags revenge trading, FOMO re-entries, sizing up after a win or a loss, buying the
-    top, selling the bottom, averaging down, and herd buys from your timing, sizing, and the
-    week's price range alone, and watches how long you hold winners versus losers. A reason is
-    optional. The log is the coach. Export it to review your habits.</p>
+    <p class="muted">Every paper trade lands here — judged by behavior, not testimony.</p>
+    <ul class="muted small intro-list">
+      <li>Flags come from timing, sizing, and the week's price range: revenge trades, rapid re-entries, chasing green, sizing up, buying the top, selling the bottom, averaging down, herd buys.</li>
+      <li>Patterns watch the whole history: how long you hold winners vs losers, bursts after losses, escalating sizes, breaks from your own pace.</li>
+      <li>A reason is optional — no flag ever depends on it. Export the log to review your habits.</li>
+    </ul>
     <p id="log-mix" class="muted small"></p>
     <p id="log-patterns" class="pattern-line"></p>
     <div id="log-list" class="log-list">
@@ -109,15 +119,7 @@
     </div>
   </section>
 
-  <section class="card">
-    <div class="section-head">
-      <h2>Habit report</h2>
-      <button id="copy-report-btn" class="btn btn-ghost btn-small">Copy report</button>
-    </div>
-    <div id="habit-report">
-      <p class="muted">Make a few trades — your report builds itself from what you do.</p>
-    </div>
-  </section>
+
 </main>
 
 <!-- Trade modal: every trade lands in the decision log; the reason is optional -->
@@ -157,11 +159,12 @@
       <label>Exit plan (optional)
         <textarea id="f-exit" rows="2" placeholder="Where do you take profit / cut the loss?"></textarea>
       </label>
+      <div id="modal-flags" class="banner banner-flag hidden"></div>
       <div class="modal-actions">
         <button type="button" id="trade-cancel" class="btn btn-ghost">Cancel</button>
         <button type="submit" id="trade-submit" class="btn btn-primary">Confirm paper trade</button>
       </div>
-      <p class="muted small">No real funds. Prices come from the CoinGecko API at the moment you confirm.</p>
+      <p class="muted small">No real funds. Prices come from the CoinGecko API at the moment you confirm — fills use that screen price, with no fee or slippage simulated, so real fills would be slightly worse.</p>
     </form>
   </div>
 </div>
