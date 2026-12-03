@@ -1379,6 +1379,15 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run16("planVerdictFor('Take profit at 20% of the position', 0.25, 100)") === 'past target');
   check('"Sell 25% of the position" is still just a portion — no verdict',
     run16("planVerdictFor('Sell 25% of the position', -0.15, 100)") === null);
+  check('the word CLOSEST to the number decides, not words earlier in the plan (round 8)',
+    run16("planVerdictFor('Stop loss: sell 100% of the position if down 10%', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Take profit: sell 50% of the position at +20%', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('Stop loss: cut the position by 10%', -0.15, 100)") === null &&
+    run16("planVerdictFor('Target: reduce the position by 20%', 0.25, 100)") === null);
+  check('up / rises are target words, and matching is whole-word ("download" is not "down")',
+    run16("planVerdictFor('Exit if up 20% of the position', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('sell if it rises 20% of the position', 0.25, 100)") === 'past target' &&
+    run16("planVerdictFor('download 10% then hold', -0.15, 100)") === 'unstopped loss');
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
