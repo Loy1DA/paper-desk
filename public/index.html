@@ -134,6 +134,17 @@
         <input id="f-size" type="number" min="1" step="any" required placeholder="e.g. 500">
       </label>
       <p id="f-size-hint" class="muted small"></p>
+      <div id="f-sell-wrap" class="hidden">
+        <p class="muted small sell-q">How much of this position do you want to sell?</p>
+        <div class="chip-row" role="group" aria-label="Sell percentage presets">
+          <button type="button" class="chip sell-pct" data-pct="25">25%</button>
+          <button type="button" class="chip sell-pct" data-pct="50">50%</button>
+          <button type="button" class="chip sell-pct" data-pct="75">75%</button>
+          <button type="button" class="chip sell-pct chip-on" data-pct="100">100%</button>
+          <span class="sell-custom"><input id="f-sell-pct" type="number" min="1" max="100" step="1" value="100" aria-label="Custom percent of position to sell"> <span class="muted small">% — or type your own amount</span></span>
+        </div>
+        <p id="f-sell-summary" class="muted small"></p>
+      </div>
       <div class="chip-row" role="group" aria-label="Quick reason (optional)">
         <button type="button" class="chip" id="chip-plan">Following my plan</button>
         <button type="button" class="chip" id="chip-news">News</button>
