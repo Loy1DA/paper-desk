@@ -4,7 +4,12 @@ A paper-trading web app built for the **Long Tail** hackathon (CoinGecko API ×
 Superteam, on Solana), **Trading & Financial Markets** track.
 
 Pick tokens from a live CoinGecko-powered screener and open paper positions
-with a paper balance. Every trade lands in a decision log — but **your habits
+with a paper balance. Positions can be trimmed as well as closed: sell
+25/50/75/100% from quick presets or type any percentage, take profit in
+pieces and let the rest run — every partial exit is logged and measured
+like any other trade, and the report tracks exit style (partial exits
+vs whole-bag exits on winning trades) now that selling in pieces is
+actually possible. Every trade lands in a decision log — but **your habits
 are measured from what you do, not what you say**. The log watches your
 behavior — timing, sizing, and how long you hold winners versus losers — and
 pushes back in plain sight, before you confirm. Nine flags are computed
