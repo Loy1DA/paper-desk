@@ -47,7 +47,7 @@ const STUB_MARKETS = [
 let cache = { at: 0, key: '', payload: null };
 const CACHE_MS = 60_000; // respect public rate limits
 const CG_PAGE_SIZE = 100; // CoinGecko's /coins/markets per-page maximum
-const MAX_MARKETS = 250;  // widest universe /api/markets will serve
+const MAX_MARKETS = 100;  // widest universe /api/markets will serve (top 100 = one CoinGecko page)
 
 async function fetchMarketsPage({ category, page, pageSize }) {
   const params = new URLSearchParams({
