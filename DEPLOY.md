@@ -1,4 +1,12 @@
-# Deploy — Paper Desk (Long Tail entry)
+# Deploy — UvU Trades (Long Tail entry)
+
+**RENAME NOTE (2026-12-03):** the product was renamed Paper Desk → **UvU Trades**
+(Eric's ruling). The local code/content sweep is done and tests pass 128/128.
+Still pending account-side: GitHub repo rename (Loy1DA/paper-desk →
+Loy1DA/uvutrades), re-upload of the changed files, and the Render service
+rename — until that last step, the live URL stays
+https://paper-desk-tc1w.onrender.com/ and `REPORT_URL` in public/app.js keeps
+pointing at it (one-string swap once the new URL exists).
 
 **Status: NOT deployed.** This file is preparation only. Picking a host, signing
 up, and deploying are the project owner's calls. Nothing here has been run

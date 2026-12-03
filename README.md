@@ -1,4 +1,4 @@
-# Paper Desk — Paper-Trading Screener + Decision Log
+# UvU Trades — Paper-Trading Screener + Decision Log
 
 A paper-trading web app built for the **Long Tail** hackathon (CoinGecko API ×
 Superteam, on Solana), **Trading & Financial Markets** track.
@@ -136,7 +136,7 @@ for and how fresh that attention is — never that anything is worth buying.
 
 This entry was built entirely during the hackathon window (from 1 Dec):
 
-- The Paper Desk web app itself (this repo): CoinGecko-powered screener,
+- The UvU Trades web app itself (this repo): CoinGecko-powered screener,
   paper-position engine, decision-log trade flow, and the behavior-measured
   habit engine — eight per-trade flags (revenge trade, rapid re-entry,
   chasing green, sizing up after a win or a loss, bought the top,
