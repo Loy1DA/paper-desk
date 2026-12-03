@@ -50,7 +50,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // ---------------- habit flags (the differentiator) ----------------
 // Simple, visible heuristics — deliberately transparent, not a black box.
 const REVENGE_WINDOW_MS = 30 * 60 * 1000;  // re-enter same coin <30 min after a losing close
-const FOMO_WINDOW_MS = 10 * 60 * 1000;     // any new trade <10 min after the previous one
+const FOMO_WINDOW_MS = 10 * 60 * 1000;     // re-opening the same token <10 min after closing it
 const FOMO_SURGE_PCT = 8;                  // buying a coin already up >8% in 24h
 const ESCALATION_WINDOW_MS = 30 * 60 * 1000; // sizing up <30 min after a closing trade
 const TOP_ZONE = 0.98;    // buying at >= 98% of the 7-day high = buying the top
@@ -91,8 +91,13 @@ function computeOpenFlags(coin, now, sizeUsd) {
   if (trendingCoinIds.has(coin.id)) {
     flags.push("⚑ Herd check — this token is trending right now. Your idea, or the crowd's?");
   }
-  if (state.lastTradeAt && now - state.lastTradeAt < FOMO_WINDOW_MS) {
-    flags.push('⚑ Rapid re-entry — less than 10 minutes since your last trade. FOMO check: is this the plan, or the feeling?');
+  // Rapid re-entry means one thing: you closed THIS token and jumped
+  // straight back in. A losing close is already covered by the sharper
+  // revenge flag above, so this fires on non-loss closes only. Quick
+  // buys of OTHER tokens are not re-entry at all — building a basket is
+  // not a habit fault; pace belongs to the turnover/tilt metrics.
+  if (lastClose && lastClose.pnl >= 0 && now - lastClose.ts < FOMO_WINDOW_MS) {
+    flags.push("⚑ Rapid re-entry — you closed this token less than 10 minutes ago and you're already back in. FOMO check: is this the plan, or the feeling?");
   }
   if ((coin.price_change_percentage_24h ?? 0) > FOMO_SURGE_PCT) {
     flags.push(`⚑ Chasing green — this token is already up ${fmtPct(coin.price_change_percentage_24h)} in 24h.`);
