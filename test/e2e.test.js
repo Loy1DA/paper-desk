@@ -142,9 +142,10 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('cash reduced by size', run('state.cash') === 7_500);
   check('log entry written with flag attached', run('state.log.length') === 1 && run('state.log[0].flags.length') === 1);
 
-  // ---- open #2 immediately: rapid re-entry (FOMO) flag ----
+  // ---- open #2 immediately, a DIFFERENT token never closed: NOT rapid
+  // re-entry (Eric's catch, 2026-12-03 — re-entry needs an exit first) ----
   run("openTradeModal('steady-token')");
-  check('rapid re-entry flag shown', getEl('flag-banner').innerHTML.includes('Rapid re-entry'));
+  check('no rapid re-entry flag on a first buy of a different token', !getEl('flag-banner').innerHTML.includes('Rapid re-entry'));
   getEl('f-size').value = '1000';
   getEl('f-reason').value = 'Second planned position.';
   getEl('f-exit').value = 'Exit at +15% or -8%.';
@@ -548,7 +549,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('report shows its empty state before any trades', g5('habit-report').textContent.includes('Make a few trades'));
   check('copy button disabled before any trades', g5('copy-report-btn').disabled === true);
 
-  // (c) a scripted history: 3 opens, 2 closes (1 win, 1 loss), 4 flags of 2 types
+  // (c) a scripted history: 3 opens, 2 closes (1 win, 1 loss), 3 flags of 2 types
   const submit5 = () => g5('trade-form')._handlers.submit({ preventDefault() {} });
   run5("openTradeModal('riser')");           // up 12% on the day → chasing green
   g5('chip-plan')._handlers.click();
@@ -556,7 +557,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   g5('f-reason').value = '';
   g5('f-exit').value = '';
   submit5();
-  run5("openTradeModal('calm')");            // immediately after → rapid re-entry
+  run5("openTradeModal('calm')");            // different token, never closed → no flag
   g5('f-size').value = '1000';
   g5('f-reason').value = '';
   g5('f-exit').value = '';
@@ -579,17 +580,17 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('report counts trades taken and closed trades', rep5.trades === 3 && rep5.closed === 2);
   check('report win rate is 50%', rep5.winRate === 50);
   check('report realized P&L is ≈ +$75', Math.abs(rep5.realized - 75) < 0.01);
-  check('report flags total is 4', rep5.flagsTotal === 4);
+  check('report flags total is 3', rep5.flagsTotal === 3);
   check('report breaks flags down by type',
     JSON.stringify(rep5.flagsByType) === JSON.stringify([
-      { type: 'Rapid re-entries', count: 2 },
+      { type: 'Rapid re-entries', count: 1 },
       { type: 'Chasing green', count: 2 },
     ]));
   check('report reuses the trade-mix line', rep5.mix === 'Trade mix: 1 plan · 2 unlabelled');
   check('report card renders the headline stats',
     g5('habit-report').innerHTML.includes('Trades taken') && g5('habit-report').innerHTML.includes('50%'));
   check('report card renders the flag breakdown',
-    g5('habit-report').innerHTML.includes('Chasing green ×2') && g5('habit-report').innerHTML.includes('Rapid re-entries ×2'));
+    g5('habit-report').innerHTML.includes('Chasing green ×2') && g5('habit-report').innerHTML.includes('Rapid re-entries ×1'));
   check('copy button enabled once there are trades', g5('copy-report-btn').disabled === false);
 
   // (e) the copyable plain-text report
@@ -818,7 +819,8 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
 
   // ---- report math: payoff ratio, turnover, clean trades, Habit Score ----
   // Hand-computed history (sparklines are wide, so top/bottom stay inert;
-  // lastTradeAt is reset before opens where rapid re-entry must not fire):
+  // rapid re-entry can only fire on a same-token rebuy after a non-loss
+  // close, so it stays out of this measurement by construction):
   //   1. open A $1000 @100            flags: none (clean)
   //   2. close A @80                  P&L -200 (proceeds 800)
   //   3. open A $2000 @80             flags: revenge (-6), sizing up after a loss (-5)
