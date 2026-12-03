@@ -166,7 +166,10 @@ for and how fresh that attention is — never that anything is worth buying.
   showing placeholder numbers when the RPC is unreachable. The current
   slot also **stamps every logged trade** (with the verified wallet when
   one is connected), in the on-screen log and in both exports — the chain
-  and the wallet live inside the decision log, not just the header.
+  and the wallet live inside the decision log, not just the header. The
+  slot is the network's height at trade time — a reading that anchors
+  the entry in time, not a transaction; paper trades never touch the
+  chain, and the app says so in the log's intro.
 - **The wallet is the identity:** once verified, the wallet's own paper
   account loads — each wallet gets its own account, saved in this
   browser for this wallet (nothing is stored on Solana). Disconnecting
