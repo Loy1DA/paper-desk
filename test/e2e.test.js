@@ -1372,6 +1372,13 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run16("planVerdictFor('Cut 10% of position', -0.15, 100)") === null &&
     run16("planVerdictFor('Reduce the position by 10%', 0.15, 100)") === null &&
     run16("planVerdictFor('Reduced my bag by 10%', -0.15, 100)") === null);
+  check('…but a price move wearing "of the position" stays a stop or a target (round 7)',
+    run16("planVerdictFor('Stop if down 10% of the position', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Exit if down 10% of my position', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Sell if it drops 10% of the position', -0.15, 100)") === 'through stop' &&
+    run16("planVerdictFor('Take profit at 20% of the position', 0.25, 100)") === 'past target');
+  check('"Sell 25% of the position" is still just a portion — no verdict',
+    run16("planVerdictFor('Sell 25% of the position', -0.15, 100)") === null);
   check('"sell if it drops 10%" stays a stop',
     run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
   check('…while "cut at -10%" still reads as the stop it is',
