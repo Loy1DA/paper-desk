@@ -264,7 +264,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await run('loadCooking()');
   check("What's Cooking fetch failure → clean quiet state, no crash", getEl('cooking-list').innerHTML.includes("kitchen's quiet") && getEl('cooking-source').textContent.includes('could not be reached'));
 
-  // ---- top-250 universe + token search ----
+  // ---- top-100 universe + token search ----
   let surgePrice = 100;
   let lastMarketUrl = '';
   const widePayload = () => ({
@@ -283,10 +283,10 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
   });
   await run('loadMarkets()');
-  check('app requests per_page=250', lastMarketUrl.includes('per_page=250'));
+  check('app requests per_page=100', lastMarketUrl.includes('per_page=100'));
   getEl('solana-toggle').checked = true;
   await run('loadMarkets()');
-  check('Solana view also requests per_page=250', lastMarketUrl.includes('category=solana-ecosystem') && lastMarketUrl.includes('per_page=250'));
+  check('Solana view also requests per_page=100', lastMarketUrl.includes('category=solana-ecosystem') && lastMarketUrl.includes('per_page=100'));
   getEl('solana-toggle').checked = false;
   await run('loadMarkets()');
 
@@ -303,6 +303,32 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('search with no matches → clean empty-search row', getEl('screener-body').innerHTML.includes('No tokens match your search'));
   typeSearch('');
   check('clearing search restores all rows', ['Surge Token', 'Steady Token', 'Quiet Token'].every((n) => getEl('screener-body').innerHTML.includes(n)) && getEl('search-count').textContent === '');
+
+  // ---- screener paging: 25 rows at a time, Show more widens the window ----
+  const manyMarkets = Array.from({ length: 30 }, (_, i) =>
+    coin(`tok-${i}`, `Token ${i}`, `tk${i}`, 10 + i, 0));
+  t.setFetch(async (url) => {
+    if (url.includes('/api/markets')) {
+      return { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: manyMarkets }) };
+    }
+    return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  });
+  await run('loadMarkets()');
+  const rowCount = () => (getEl('screener-body').innerHTML.match(/data-trade=/g) || []).length;
+  check('screener renders only the first page of 25 rows', rowCount() === 25);
+  check('Show more button offers the remaining rows', !getEl('screener-more').classList.contains('hidden') && getEl('screener-more').textContent.includes('5 of 30'));
+  await run('showMoreScreener()');
+  check('Show more renders all 30 rows', rowCount() === 30);
+  check('Show more button hides once the list is exhausted', getEl('screener-more').classList.contains('hidden'));
+  // Restore the 3-token universe for the position tests below.
+  t.setFetch(async (url) => {
+    if (url.includes('/api/markets')) {
+      lastMarketUrl = url;
+      return { ok: true, json: async () => widePayload() };
+    }
+    return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  });
+  await run('loadMarkets()');
 
   // A position in a token that is filtered OUT of the screener view must
   // still reprice after a refresh — positions read the full markets array.
