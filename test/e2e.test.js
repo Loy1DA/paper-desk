@@ -1039,5 +1039,54 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('pace break stays silent without the burst history',
     run12('pacePattern(state.log.slice(0, 4))') === null);
 
+  // ---- partial sells (Eric, 2026-12-03): presets + custom %, take profit
+  // in pieces; exit style becomes measurable only once this exists ----
+  const t13 = buildContext();
+  const g13 = t13.getEl, run13 = t13.run;
+  let bagPrice = 100;
+  t13.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'CoinGecko API (test)', fetchedAt: new Date().toISOString(), markets: [coinS('bag', 'Bag', 'bag', bagPrice, 0, [1, 1000])] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick();
+  await run13('loadMarkets()');
+  const submit13 = () => g13('trade-form')._handlers.submit({ preventDefault() {} });
+  run13("openTradeModal('bag')");
+  g13('f-size').value = '1000';
+  submit13();                                   // 10 BAG @ $100
+  bagPrice = 120;
+  await run13('loadMarkets()');
+  const posId13 = run13('state.positions[0].id');
+  run13(`closePosition('${posId13}')`);
+  check('sell panel shows in close mode, defaulting to 100%',
+    !g13('f-sell-wrap').classList.contains('hidden') && run13('sellPct') === 100);
+  run13('setSellPct(50)');
+  check('preset updates the percentage and the custom field',
+    run13('sellPct') === 50 && g13('f-sell-pct').value === '50');
+  check('sell summary shows the split (half out, half stays open)',
+    g13('f-sell-summary').textContent.includes('Selling 50%') && g13('f-sell-summary').textContent.includes('stays open'));
+  submit13();
+  check('partial sell keeps the position open with half the quantity',
+    run13('state.positions.length') === 1 && Math.abs(run13('state.positions[0].qty') - 5) < 1e-9);
+  check('partial sell banks half the profit and proceeds',
+    run13('state.realized') === 100 && run13('state.cash') === 9600);
+  const partialEntry = run13('state.log[state.log.length - 1]');
+  check('partial close is logged with its percentage',
+    partialEntry.type === 'close' && partialEntry.sellPct === 50 && partialEntry.pnl === 100 && partialEntry.sizeUsd === 600);
+  run13(`closePosition('${posId13}')`);
+  check('reopening the sell panel resets to 100%', run13('sellPct') === 100);
+  run13('setSellPct(25)');
+  submit13();                                   // sells 25% of the remaining 5 → 1.25
+  check('a second partial sells a percentage of what remains',
+    Math.abs(run13('state.positions[0].qty') - 3.75) < 1e-9 && run13('state.realized') === 125);
+  run13(`closePosition('${posId13}')`);
+  submit13();                                   // default 100% → gone
+  check('selling 100% removes the position and completes the round trip (+$200)',
+    run13('state.positions.length') === 0 && run13('state.realized') === 200);
+  const style13 = run13('habitReport().exitStyle');
+  check('exit style counts partial vs whole-bag winning exits (2 partial, 1 full)',
+    style13.winExits === 3 && style13.partialWins === 2);
+  check('log renders the sold percentage on partial closes',
+    g13('log-list').innerHTML.includes('sold 50%'));
+
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
