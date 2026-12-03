@@ -993,24 +993,26 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
     if (isNaN(value)) continue;
     if (m[3] === '%') {
       // A percentage that names HOW MUCH of the bag to sell is a
-      // portion — never a target, never a stop (audit rounds 4–5).
-      // Two shapes: "cut 10% of the/my/this position|bag|holding"
-      // (the words after the number) and "cut the position by 10%"
-      // (the words before it).
+      // portion — never a target, never a stop (audit rounds 4–6).
+      // Decided from the words tied to THIS number, never from words
+      // earlier in the plan (round 8):
       const beforeTxt = text.slice(Math.max(0, m.index - 32), m.index).toLowerCase();
       const afterTxt = text.slice(re.lastIndex, re.lastIndex + 28).toLowerCase();
-      // …UNLESS the words before the number mark a price move: "stop
-      // if down 10% of the position" is a stop that happens to name
-      // the bag, and "take profit at 20% of the position" is a
-      // target (audit round 7). A portion is only a portion when no
-      // price-move word is doing the talking.
-      const priceMove = /(down|drop|stop|loss|lose|target|profit)/.test(ctx);
-      const isPortion = !priceMove && (
-        /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt) ||
-        /(cut|trim|sell|sold|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt));
-      if (isPortion) continue;
+      // Shape 1: "cut the position by 10%" — the portion verb owns
+      // the shape, so it drops even under a "Stop loss:" heading.
+      if (/(sell|selling|sold|cut|cutting|trim|trimming|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt)) continue;
+      // Shape 2 + the sign: the nearest whole word before the number.
+      const wordsBefore = beforeTxt.match(/[a-z]+/g) || [];
+      const nearest = wordsBefore.length ? wordsBefore[wordsBefore.length - 1] : '';
+      const namesPortion = /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt);
+      if (namesPortion && ['sell', 'selling', 'sold', 'cut', 'cutting', 'trim', 'trimming', 'reduce', 'reduced'].includes(nearest)) continue;
       let frac = value / 100;
-      if (frac > 0 && /(down|drop|stop|cut|loss|lose)/.test(ctx)) frac = -frac;
+      // down/drop/drops/stop/loss/lose right before the number makes
+      // it a stop — even with "of the position" after it. Target-side
+      // words (target/profit/up/rise/rises/gain) leave a positive
+      // number a target, and an explicitly negative number is a stop
+      // on its own sign. Whole words only: "download" is not "down".
+      if (frac > 0 && ['down', 'drop', 'drops', 'stop', 'loss', 'lose'].includes(nearest)) frac = -frac;
       candidates.push(frac);
     } else if (m[1] === '$' && entryPrice > 0) {
       if (/(risk|size|invest|bet|stake|worth)/.test(ctx)) continue;
