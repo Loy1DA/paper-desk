@@ -103,16 +103,19 @@ const fmtUsd = (n, dp = 2) => (n == null || isNaN(n)) ? '—' :
 const fmtPrice = (n) => {
   if (n == null || isNaN(n) || n < 0) return '—';
   if (n >= 1) return fmtUsd(n, 2);
-  // Under $1: at least 6 decimal places. More only when 6 would show
-  // a nonzero price as $0.000000 (Baby Doge keeps its digits), or when
-  // the display would round up to $1.00 while the price is below $1.
+  if (n === 0) return fmtUsd(0, 2);
+  // Under $1: at least 6 decimal places AND at least 2 significant
+  // digits. The decision reads the same toLocaleString text the page
+  // draws (fmtUsd), never toFixed — the two can round differently,
+  // and only the drawn text counts: it must not read as $0.000000
+  // for a nonzero price, and must not round up to $1.
   let dp = 6;
-  if (n > 0) {
-    while (dp < 20) {
-      const shown = Number(n.toFixed(dp));
-      if (shown !== 0 && shown < 1) break;
-      dp++;
-    }
+  while (dp < 20) {
+    const text = fmtUsd(n, dp);
+    const shown = Number(text.replace(/[$,]/g, ''));
+    const sigDigits = text.replace(/[^0-9]/g, '').replace(/^0+/, '').length;
+    if (shown !== 0 && shown < 1 && sigDigits >= 2) break;
+    dp++;
   }
   return fmtUsd(n, dp);
 };
@@ -1498,6 +1501,7 @@ function openTradeModal(coinId) {
   document.getElementById('trade-title').textContent = `Paper buy — ${coin.name}`;
   document.getElementById('trade-submit').textContent = 'Confirm paper buy';
   document.getElementById('f-size-wrap').style.display = '';
+  document.getElementById('f-size').disabled = false; // the sell box disables it; buying needs it live
   document.getElementById('f-sell-wrap').classList.add('hidden');
   setExitLock(false);
   showLegacyPlan('');
@@ -1519,17 +1523,17 @@ function openTradeModal(coinId) {
 let sellPct = 50;
 
 function setSellPct(pct, fromInput) {
-  const v = Math.round(Number(pct) || 0);
-  if (!(v > 0)) return;
-  sellPct = Math.min(100, v);
+  const v = Number(pct);
+  if (!Number.isInteger(v) || v < 1 || v > 100) return; // whole percents only, never rounded
+  sellPct = v;
   const input = document.getElementById('f-sell-pct');
   if (input && !fromInput) input.value = String(sellPct);
   form.querySelectorAll('.sell-pct').forEach((b) =>
     b.classList.toggle('chip-on', Number(b.dataset.pct) === sellPct));
   updateSellSummary();
 }
-// The box holds no valid percent (blank, under 1, over 100): no chip
-// claims a selection and the summary makes no claim either.
+// The box holds no valid percent (blank, not whole, under 1, over
+// 100): no chip claims a selection and the summary makes no claim.
 function markSellInvalid() {
   form.querySelectorAll('.sell-pct').forEach((b) => b.classList.remove('chip-on'));
   const el = document.getElementById('f-sell-summary');
@@ -1561,12 +1565,13 @@ form.querySelectorAll('.sell-pct').forEach((b) =>
 const sellPctInput = document.getElementById('f-sell-pct');
 if (sellPctInput) {
   sellPctInput.addEventListener('input', () => {
-    const raw = parseFloat(sellPctInput.value);
+    const v = Number(sellPctInput.value);
     // Typing is never rewritten and never clamped: the box may sit
-    // empty or out of range mid-edit. Only a valid 1-100 percent
-    // moves the chips and the summary; Confirm re-reads the box and
-    // refuses anything outside 1-100.
-    if (!isNaN(raw) && raw >= 1 && raw <= 100) setSellPct(raw, true);
+    // empty or out of range mid-edit. Only a WHOLE percent from 1 to
+    // 100 moves the chips and the summary — 99.5 lights nothing and
+    // claims nothing; it is never rounded up to a whole-position
+    // sale. Confirm re-reads the box under the same rule.
+    if (Number.isInteger(v) && v >= 1 && v <= 100) setSellPct(v, true);
     else markSellInvalid();
   });
 }
@@ -1632,6 +1637,12 @@ function closePosition(positionId) {
   document.getElementById('f-sell-wrap').classList.remove('hidden');
   setSellPct(50);
   document.getElementById('f-size').value = Math.round(p.qty * p.entryPrice);
+  // The size field is hidden in the sell box and the sale never reads
+  // it — but it is still required with min 1, and a leftover position
+  // worth under $1 rounds its cost to 0, which made the browser
+  // silently refuse the submit. Disabled fields skip validation, so
+  // the sell box disables it; the buy box enables it again.
+  document.getElementById('f-size').disabled = true;
   form.querySelector('#f-reason').value = '';
   // The exit plan travels with the position into the sell box (audit
   // catch, 2026-12-03: the sell box used to wipe it, so the log showed
@@ -1708,12 +1719,12 @@ async function runConfirm() {
   // blank, under 1, or over 100 writes no trade.
   let pctSoldAtConfirm = sellPct;
   if (side === 'close') {
-    const pctRaw = parseFloat(document.getElementById('f-sell-pct').value);
-    if (isNaN(pctRaw) || pctRaw < 1 || pctRaw > 100) {
-      alert('Enter a sell percent from 1 to 100, or tap one of the percent chips.');
+    const pctRaw = Number(document.getElementById('f-sell-pct').value);
+    if (!Number.isInteger(pctRaw) || pctRaw < 1 || pctRaw > 100) {
+      alert('Enter a whole sell percent from 1 to 100, or tap one of the percent chips.');
       return;
     }
-    pctSoldAtConfirm = Math.round(pctRaw);
+    pctSoldAtConfirm = pctRaw;
   }
   // The slot stamped on this trade is the reading returned at confirm.
   // The server can answer from a cache up to about 30 seconds old.
