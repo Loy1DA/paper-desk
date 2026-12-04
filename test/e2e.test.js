@@ -1565,12 +1565,16 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     runF1("isStablecoin({ id: 'mgusd', symbol: 'whatever' })") === true &&
     runF1("isStablecoin({ id: 'some-other-token', symbol: 'mgusd' })") === false);
 
-  // (5) tiny prices never display as $0.000000
-  check('fix 5: fmtPrice shows significant digits under $1',
-    runF1('fmtPrice(0.0000004)') === '$0.00000040' &&
+  // (5) prices under $1: at least 6 decimals, more only when needed
+  check('fix 5: fmtPrice gives sub-$1 prices at least 6 honest decimals',
+    runF1('fmtPrice(0.056)') === '$0.056000' &&
+    runF1('fmtPrice(0.85)') === '$0.850000' &&
+    runF1('fmtPrice(0.999)') === '$0.999000' &&
+    runF1('fmtPrice(0.9999999)') === '$0.9999999' &&
+    runF1('fmtPrice(0.0000004)') === '$0.0000004' &&
     runF1('fmtPrice(0.0000123)') === '$0.000012' &&
-    runF1('fmtPrice(0.5)') === '$0.50' &&
-    runF1('fmtPrice(0)') === '$0.00' &&
+    runF1('fmtPrice(0)') === '$0.000000' &&
+    runF1('fmtPrice(-5)') === '—' &&
     runF1('fmtPrice(100)') === '$100.00');
 
   // (6) CSV formula cells are prefixed; plain numbers are not
@@ -1628,18 +1632,36 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   runF4(`closePosition('${runF4('state.positions[0].id')}')`);
   check('fix 4: the sell box opens on 50% in the box too',
     runF4('sellPct') === 50 && gF4('f-sell-pct').value === '50');
+  // Regression fix: typing is never rewritten — the box may sit empty
+  // or out of range, and Confirm enforces 1-100 by writing nothing.
   gF4('f-sell-pct').value = ''; gF4('f-sell-pct')._handlers.input();
-  check('fix 4: a blank box stays at the selected 50%',
-    runF4('sellPct') === 50 && gF4('f-sell-pct').value === '50');
-  gF4('f-sell-pct').value = '0'; gF4('f-sell-pct')._handlers.input();
-  check('fix 4: typing under 1 restores the selected percent',
-    runF4('sellPct') === 50 && gF4('f-sell-pct').value === '50');
-  gF4('f-sell-pct').value = '150'; gF4('f-sell-pct')._handlers.input();
-  check('fix 4: typing 150 puts 100 in the box and the summary agrees',
-    runF4('sellPct') === 100 && gF4('f-sell-pct').value === '100' &&
-    gF4('f-sell-summary').textContent.includes('whole position'));
+  check('fix 4: the box can be cleared and stays cleared, with no summary claim',
+    gF4('f-sell-pct').value === '' && !gF4('f-sell-summary').textContent.includes('Selling'));
+  const cashF4 = runF4('state.cash');
   await submitF4();
-  check('fix 4: confirm then sells the whole position',
+  check('fix 4: confirm with a blank box writes no trade',
+    runF4('state.positions.length') === 1 && runF4('state.cash') === cashF4 &&
+    runF4("state.log.filter(e => e.type === 'close').length") === 0);
+  gF4('f-sell-pct').value = '150'; gF4('f-sell-pct')._handlers.input();
+  check('fix 4: typing 150 is not clamped and claims no whole-position sale',
+    gF4('f-sell-pct').value === '150' && !gF4('f-sell-summary').textContent.includes('whole position'));
+  await submitF4();
+  check('fix 4: confirm at 150 writes nothing',
+    runF4('state.positions.length') === 1 && runF4('state.cash') === cashF4 &&
+    runF4("state.log.filter(e => e.type === 'close').length") === 0);
+  gF4('f-sell-pct').value = '30'; gF4('f-sell-pct')._handlers.input();
+  check('fix 4: typing 30 selects 30% and the summary agrees',
+    runF4('sellPct') === 30 && gF4('f-sell-summary').textContent.includes('Selling 30%'));
+  await submitF4();
+  check('fix 4: deleting 50 and typing 30 sells 30% and keeps the rest',
+    runF4('state.positions.length') === 1 &&
+    Math.abs(runF4('state.positions[0].qty') - 7) < 1e-9 &&
+    runF4("state.log.find(e => e.type === 'close').sellPct") === 30);
+  // A full sell through the box still works end to end.
+  runF4(`closePosition('${runF4('state.positions[0].id')}')`);
+  gF4('f-sell-pct').value = '100'; gF4('f-sell-pct')._handlers.input();
+  await submitF4();
+  check('fix 4: typing 100 sells the whole position',
     runF4('state.positions.length') === 0);
 
   // (8) the sell-box heading names the locked plan; the buy box keeps its own
