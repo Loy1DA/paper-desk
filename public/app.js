@@ -77,7 +77,18 @@ let marketsLoading = false; // in-flight guard for the auto-refresh timer
 function load() {
   try {
     const raw = localStorage.getItem(activeKey());
-    if (raw) return { ...defaultState(), ...JSON.parse(raw) };
+    if (raw) {
+      const s = { ...defaultState(), ...JSON.parse(raw) };
+      // Readable data with the wrong shape must not throw either: a
+      // non-array positions/log becomes an empty one, and a position
+      // with no symbol is kept, with the symbol treated as blank.
+      if (!Array.isArray(s.positions)) s.positions = [];
+      if (!Array.isArray(s.log)) s.log = [];
+      for (const p of s.positions) {
+        if (p && typeof p === 'object' && p.symbol == null) p.symbol = '';
+      }
+      return s;
+    }
   } catch { /* corrupted storage -> fresh account */ }
   return defaultState();
 }
@@ -89,7 +100,16 @@ function save() {
 // ---------------- formatting ----------------
 const fmtUsd = (n, dp = 2) => (n == null || isNaN(n)) ? '—' :
   '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
-const fmtPrice = (n) => n >= 1 ? fmtUsd(n, 2) : fmtUsd(n, 6);
+const fmtPrice = (n) => {
+  if (n == null || isNaN(n)) return '—';
+  if (n >= 1) return fmtUsd(n, 2);
+  if (n === 0) return fmtUsd(0, 2);
+  // Under $1: enough decimals for two significant digits, so a nonzero
+  // price never displays as $0.000000 (the long tail lives down here).
+  const leadingZeros = -Math.floor(Math.log10(n)) - 1;
+  const dp = Math.min(20, Math.max(2, leadingZeros + 2));
+  return fmtUsd(n, dp);
+};
 const fmtPct = (n) => (n == null || isNaN(n)) ? '—' : (n >= 0 ? '+' : '') + n.toFixed(2) + '%';
 const fmtBig = (n) => (n == null || isNaN(n)) ? '—' : '$' + Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(n);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -188,7 +208,7 @@ function computeOpenFlags(coin, now, sizeUsd) {
   const btcChg = marketsBenchmark != null ? marketsBenchmark
     : (btc ? (btc.price_change_percentage_24h ?? null) : null);
   if (btcChg != null && coin.id !== 'bitcoin') {
-    if (chg > 0 && chg - btcChg > FOMO_SURGE_PCT) {
+    if (chg > FOMO_SURGE_PCT && chg - btcChg > FOMO_SURGE_PCT) {
       flags.push(`⚑ Chasing green — this token is up ${fmtPct(chg)} in 24h while Bitcoin is at ${fmtPct(btcChg)}. You're buying the part that's already stretched.`);
     }
   } else if (chg > FOMO_SURGE_PCT) {
@@ -227,6 +247,21 @@ function showStubBanner(reason) {
   document.getElementById('stub-banner').classList.remove('hidden');
 }
 
+// One timeout for the page's data requests: a hung request must not
+// block every later refresh behind it. Longer than a normal load;
+// on a timeout the callers' existing failure paths run (markets keep
+// the last good prices, cooking keeps the list on screen).
+let REQUEST_TIMEOUT_MS = 8000;
+async function fetchWithTimeout(url, ms = REQUEST_TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function loadMarkets() {
   if (marketsLoading) return; // a refresh (manual or timer) is already in flight
   marketsLoading = true;
@@ -235,7 +270,7 @@ async function loadMarkets() {
   const src = document.getElementById('data-source');
   src.textContent = 'Loading market data…';
   try {
-    const res = await fetch('/api/markets' + q);
+    const res = await fetchWithTimeout('/api/markets' + q);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
     const stubbed = Boolean(payload.stubbed);
@@ -337,7 +372,7 @@ async function refreshHeldPrices() {
   if (!missing.length) return;
   try {
     const ids = [...new Set(missing.map((p) => p.coinId))].join(',');
-    const res = await fetch('/api/markets?ids=' + encodeURIComponent(ids));
+    const res = await fetchWithTimeout('/api/markets?ids=' + encodeURIComponent(ids));
     if (!res.ok) return;
     const payload = await res.json();
     if (payload.stubbed) return;
@@ -367,6 +402,7 @@ const FRESH_CLASS = {
   "Everybody's already eating": 'fresh-eaten',
 };
 let cookingLoading = false;
+let cookingLoaded = false; // a list has been served at least once
 // Coin ids from the most recent cooking payload's COIN specials (category
 // specials never count). Feeds the herd-check flag: the panel that shows
 // you the crowd also notices when you buy straight off it. Empty whenever
@@ -398,9 +434,10 @@ async function loadCooking() {
   cookingLoading = true;
   const src = document.getElementById('cooking-source');
   try {
-    const res = await fetch('/api/cooking');
+    const res = await fetchWithTimeout('/api/cooking');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
+    cookingLoaded = true;
     const coinSpecials = (payload.specials || [])
       .filter((s) => s && s.kind === 'coin' && s.coinId);
     trendingCoinIds = new Set(coinSpecials.map((s) => s.coinId));
@@ -413,8 +450,12 @@ async function loadCooking() {
         (payload.cached ? ' · cached' : '');
   } catch {
     src.textContent = 'The kitchen could not be reached — try again in a bit.';
-    document.getElementById('cooking-list').innerHTML =
-      '<p class="muted">The kitchen\'s quiet right now — nothing new is trending. Check back later.</p>';
+    // A failed or timed-out refresh keeps the list already on screen;
+    // only a first-ever failure shows the quiet message.
+    if (!cookingLoaded) {
+      document.getElementById('cooking-list').innerHTML =
+        '<p class="muted">The kitchen\'s quiet right now — nothing new is trending. Check back later.</p>';
+    }
   } finally {
     cookingLoading = false;
   }
@@ -560,7 +601,7 @@ const STABLECOIN_IDS = new Set(['tether', 'usd-coin', 'dai', 'binance-usd', 'tru
   'saturn-dollar', 'ondo-u-s-dollar-token', 'celo-dollar',
   'openeden-open-dollar', 'rome-stablecoin',
   // Dollar tokens still offered a Paper buy after that fix. Ids only.
-  'cygnus-finance-global-usd', 'good-game-us-dollar', 'rif-us-dollar']);
+  'cygnus-finance-global-usd', 'good-game-us-dollar', 'rif-us-dollar', 'mgusd']);
 const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'PYUSD', 'USDE', 'USDS', 'FRAX', 'LUSD', 'USDD', 'GHO', 'CRVUSD',
   'RLUSD', 'USDG', 'USD1', 'USDF', 'BFUSD', 'USDGO', 'SOFIUSD', 'USDTB', 'USX', 'AUSD', 'FRXUSD', 'USD.INFRA', 'USD0']);
 const isStablecoin = (c) => STABLECOIN_IDS.has(c.id) || STABLECOIN_SYMBOLS.has(String(c.symbol || '').toUpperCase());
@@ -677,7 +718,12 @@ function logToJson() {
   }, null, 2);
 }
 function csvCell(v) {
-  const s = String(v ?? '');
+  let s = String(v ?? '');
+  // Spreadsheet safety: a cell starting with =, +, -, @, a tab, or a
+  // carriage return can run as a formula when the export is opened in
+  // a spreadsheet. Prefix it with a single quote — unless the cell is
+  // a plain number (a real -12.5 stays a number).
+  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(s)) s = "'" + s;
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 function logToCsv() {
@@ -1471,7 +1517,10 @@ function setSellPct(pct, fromInput) {
   if (!(v > 0)) return;
   sellPct = Math.min(100, v);
   const input = document.getElementById('f-sell-pct');
-  if (input && !fromInput) input.value = String(sellPct);
+  // The box, the lit chip, and the summary always show the SAME
+  // percent: a typed 150 becomes 100 in the box too, not just in the
+  // sale (the summary reads sellPct, so syncing the box syncs all 3).
+  if (input && Number(input.value) !== sellPct) input.value = String(sellPct);
   form.querySelectorAll('.sell-pct').forEach((b) =>
     b.classList.toggle('chip-on', Number(b.dataset.pct) === sellPct));
   updateSellSummary();
@@ -1502,8 +1551,14 @@ form.querySelectorAll('.sell-pct').forEach((b) =>
 const sellPctInput = document.getElementById('f-sell-pct');
 if (sellPctInput) {
   sellPctInput.addEventListener('input', () => {
-    const v = parseFloat(sellPctInput.value);
-    if (v > 0) setSellPct(v, true);
+    const raw = sellPctInput.value.trim();
+    const v = parseFloat(raw);
+    // Blank or under 1: the percent already selected stands — the box
+    // goes back to showing it (the box opens on 50%, so a blank box
+    // at open stays 50%). Over 100: setSellPct clamps to 100 and
+    // writes 100 back into the box.
+    if (raw === '' || !(v >= 1)) { sellPctInput.value = String(sellPct); return; }
+    setSellPct(v, true);
   });
 }
 
@@ -1534,6 +1589,10 @@ function setExitLock(locked) {
   });
   const note = document.getElementById('f-exit-lock');
   if (note) note.classList.toggle('hidden', !locked);
+  const heading = document.getElementById('f-exit-heading');
+  if (heading) heading.textContent = locked
+    ? 'Exit plan (set at buy)'
+    : 'Exit plan (optional) — where do you take profit / cut the loss?';
 }
 
 // A record from before the number boxes: written text, no numbers.
@@ -1813,14 +1872,21 @@ document.getElementById('token-search').addEventListener('input', () => {
   searchTimer = setTimeout(() => runGlobalSearch(q), 350);
 });
 let searchTimer = null;
+// Every search call takes the next sequence number — including the
+// short-query calls that just clear the box. A response (or an error)
+// that comes back after a newer call started changes nothing, so a
+// slow "pepe" can never overwrite the "gusd" results on screen.
+let searchSeq = 0;
 async function runGlobalSearch(q) {
+  const mySeq = ++searchSeq;
   const box = document.getElementById('search-results');
   if (!box) return;
   if (!q || q.length < 2) { box.classList.add('hidden'); box.innerHTML = ''; return; }
   try {
-    const res = await fetch('/api/search?q=' + encodeURIComponent(q));
+    const res = await fetchWithTimeout('/api/search?q=' + encodeURIComponent(q));
     if (!res.ok) throw new Error('search failed');
     const d = await res.json();
+    if (mySeq !== searchSeq) return; // a newer search owns the box now
     const results = (d.results || []).filter((r) => !markets.find((mk) => mk.id === r.id));
     if (!results.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
     box.innerHTML = '<p class="muted small">Beyond the top 100 — live from CoinGecko search:</p>' + results.map((r) =>
@@ -1830,11 +1896,11 @@ async function runGlobalSearch(q) {
     box.classList.remove('hidden');
     box.querySelectorAll('[data-search-buy]').forEach((b) =>
       b.addEventListener('click', () => buySearchResult(b.dataset.searchBuy)));
-  } catch { box.classList.add('hidden'); box.innerHTML = ''; }
+  } catch { if (mySeq === searchSeq) { box.classList.add('hidden'); box.innerHTML = ''; } }
 }
 async function buySearchResult(coinId) {
   try {
-    const res = await fetch('/api/markets?ids=' + encodeURIComponent(coinId));
+    const res = await fetchWithTimeout('/api/markets?ids=' + encodeURIComponent(coinId));
     if (!res.ok) throw new Error('price fetch failed');
     const payload = await res.json();
     const coin = (payload.markets || [])[0];
