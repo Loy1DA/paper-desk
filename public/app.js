@@ -558,7 +558,9 @@ const STABLECOIN_IDS = new Set(['tether', 'usd-coin', 'dai', 'binance-usd', 'tru
   // Ids only — do not add symbols, and do not block by price.
   'gemini-dollar', 'gusd', 'paxos-standard', 'fidelity-digital-dollar',
   'saturn-dollar', 'ondo-u-s-dollar-token', 'celo-dollar',
-  'openeden-open-dollar', 'rome-stablecoin']);
+  'openeden-open-dollar', 'rome-stablecoin',
+  // Dollar tokens still offered a Paper buy after that fix. Ids only.
+  'cygnus-finance-global-usd', 'good-game-us-dollar', 'rif-us-dollar']);
 const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'PYUSD', 'USDE', 'USDS', 'FRAX', 'LUSD', 'USDD', 'GHO', 'CRVUSD',
   'RLUSD', 'USDG', 'USD1', 'USDF', 'BFUSD', 'USDGO', 'SOFIUSD', 'USDTB', 'USX', 'AUSD', 'FRXUSD', 'USD.INFRA', 'USD0']);
 const isStablecoin = (c) => STABLECOIN_IDS.has(c.id) || STABLECOIN_SYMBOLS.has(String(c.symbol || '').toUpperCase());
@@ -1088,7 +1090,8 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
         prefixLabel = bWords[i];
         break;
       }
-      const beforeIsLabel = PREFIX_LABELS.includes(prefixLabel);
+      const portionOnlyBefore = bWords.length > 0 && bWords.every((w) => PORTION_FILLERS.includes(w));
+      const beforeIsLabel = PREFIX_LABELS.includes(prefixLabel) || portionOnlyBefore;
       const followedByNextPercent = (end) => /^[\s|\-–—:]*(?:(?:at|by|of|the|a|an|and)\s+)*[$]?[+-]?[\d.]+\s*%/.test(seg.slice(end));
       const labelEnd = (() => {
         if (!segTokens.length) return -1;
@@ -1107,6 +1110,12 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // directly followed by a percentage belongs to that one).
       const labelWords = [];
       for (const t of segTokens) {
+        // A stop/target word in front of the next percentage belongs to
+        // that next percentage when this one already has its own label,
+        // even if "at" sits between the word and the percentage
+        // ("target 20% stop at 10%"). Do not remember it as this
+        // number's label, or the next number loses its stop.
+        if ((STOP_AFTER.includes(t.w) || TARGET_AFTER.includes(t.w)) && followedByNextPercent(t.end) && beforeIsLabel) break;
         if ((STOP_AFTER.includes(t.w) || TARGET_AFTER.includes(t.w)) && /^\s*[+-]?[\d.]+\s*%/.test(seg.slice(t.end))) break;
         labelWords.push(t.w);
       }
@@ -1122,7 +1131,7 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // "cut 20%, stop 10%": a comma hides the following "stop" from
       // this number's clause, but that stop still belongs to the next
       // percentage. Do not also read "cut" as this number's stop.
-      const laterStopLabel = /(?:^|[,;/]|\band\b)\s*(?:stop(?:\s+loss(?:es)?)?|sl)\b\s*(?:at\s+)?[$]?[+-]?[\d.]+\s*%/.test(afterTxt)
+      const laterStopLabel = /(?:^|[,;/]|\band\b)\s*(?:then\s+)?(?:stop(?:\s+loss(?:es)?)?|sl)\b\s*(?:at\s+)?[$]?[+-]?[\d.]+\s*%/.test(afterTxt)
         || (afterIsNextNumbersLabel && ['stop', 'sl'].includes(segTokens[0] && segTokens[0].w));
       let cls = '';
 
