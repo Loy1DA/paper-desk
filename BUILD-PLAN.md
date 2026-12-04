@@ -9,7 +9,7 @@
 - [x] CoinGecko `/coins/markets` proxy (server-side key, 60s cache, keyless fallback, stub-data degradation)
 - [x] Screener table with Solana-ecosystem toggle + CoinGecko attribution
 - [x] Paper account (localStorage): cash, positions, realized/unrealized P&L, reset
-- [x] Mandatory decision-log trade modal (reason + exit plan required, open and close)
+- [x] Decision-log trade modal (reason optional; exit plan optional, two percent boxes, open and close)
 - [x] Habit flags v1: revenge trade, rapid re-entry (FOMO), chasing green — shown before confirming
 - [x] Solana wallet connect + sign-message proof (Phantom-compatible provider check)
 - [x] README in hackathon shape; `.env.example`; no secrets anywhere
@@ -18,7 +18,7 @@
 
 ### P0 — must have for a credible demo
 1. **Claim the hackathon Analyst API key** (access form closes Dec 12, 23:59 UTC) and put it in `.env` locally; confirm live (non-stub) data end-to-end.
-2. **Deploy a live demo** (any static+node host, e.g. Render/Railway/Fly free tier) and add the URL to the README [TODO].
+2. **Deploy a live demo** — deployed at https://paper-desk-tc1w.onrender.com/ and linked in the README.
 3. **End-to-end test pass**: buy → flag fires on rapid re-entry → close at a loss → revenge flag fires on re-entry; wallet connect + sign on a real Phantom install.
 4. **Demo video ≤3 min** (YouTube/Loom/X, viewable by link): screener → reasoned trade → flag moment → wallet verify. Add link to README.
 5. **Screenshots/GIFs (2–4)** into `docs/` and linked in the README (screener, trade modal, flag banner, positions).
@@ -31,7 +31,7 @@
 
 ### Also done Dec 1 (toward P0 #3)
 - [x] Programmatic E2E pass — `npm test` (test/e2e.test.js, zero-dependency): full flow open → flags → refresh reprice → close at a loss → revenge flag, export builders, all wallet paths, error states. 30 checks passing. Still outstanding from P0 #3: the click-test on a **real Phantom install** (needs the owner's browser).
-- [x] Deploy prep — app is host-ready (PORT env, `npm start`, stateless); see `DEPLOY.md` for the one-step options. **Not deployed — host choice is the owner's call.**
+- [x] Deploy prep — app is host-ready (PORT env, `npm start`, stateless); see `DEPLOY.md` for the one-step options. **Deployed at https://paper-desk-tc1w.onrender.com/.**
 
 ### P2 — only if time remains after Dec 12 gate
 10. Log-hash anchoring sketch on Solana devnet (memo transaction with the decision-log hash) to deepen the Solana story.
