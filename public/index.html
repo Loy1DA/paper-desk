@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="UvU Trades is a paper-trading screener and decision log.">
 <title>UvU Trades — Paper-Trading Screener + Decision Log</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -150,10 +151,10 @@
         <p class="muted small sell-q">How much of this position do you want to sell?</p>
         <div class="chip-row" role="group" aria-label="Sell percentage presets">
           <button type="button" class="chip sell-pct" data-pct="25">25%</button>
-          <button type="button" class="chip sell-pct" data-pct="50">50%</button>
+          <button type="button" class="chip sell-pct chip-on" data-pct="50">50%</button>
           <button type="button" class="chip sell-pct" data-pct="75">75%</button>
-          <button type="button" class="chip sell-pct chip-on" data-pct="100">100%</button>
-          <span class="sell-custom"><input id="f-sell-pct" type="number" min="1" max="100" step="1" value="100" aria-label="Custom percent of position to sell"> <span class="muted small">% — or type your own amount</span></span>
+          <button type="button" class="chip sell-pct" data-pct="100">100%</button>
+          <span class="sell-custom"><input id="f-sell-pct" type="number" min="1" max="100" step="1" value="50" aria-label="Custom percent of position to sell"> <span class="muted small">% — or type your own amount</span></span>
         </div>
         <p id="f-sell-summary" class="muted small"></p>
       </div>
@@ -166,7 +167,7 @@
       <label>Reason (optional) — or tap one above
         <textarea id="f-reason" rows="2" placeholder="Why this trade, why now?"></textarea>
       </label>
-      <p class="muted small" style="margin:0 0 .3rem">Exit plan (optional) — where do you take profit / cut the loss?</p>
+      <p id="f-exit-heading" class="muted small" style="margin:0 0 .3rem">Exit plan (optional) — where do you take profit / cut the loss?</p>
       <div style="display:flex;gap:.6rem">
         <label style="flex:1;min-width:0">Target (%)
           <input id="f-exit-target" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 20">
