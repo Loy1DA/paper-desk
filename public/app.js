@@ -553,7 +553,12 @@ const STABLECOIN_IDS = new Set(['tether', 'usd-coin', 'dai', 'binance-usd', 'tru
   // Dollar tokens still offered a Paper buy in search (full-product audit).
   'blackrock-daily-reinvestment-stablecoin-reserve-vehicle',
   'bucket-protocol-buck-stablecoin', 'stable-coin-2', 'stable-mint-usd',
-  'yusd-stablecoin', 'usd-coinvertible', 'evausdc']);
+  'yusd-stablecoin', 'usd-coinvertible', 'evausdc',
+  // Dollar tokens still offered a Paper buy in the full-product rerun.
+  // Ids only — do not add symbols, and do not block by price.
+  'gemini-dollar', 'gusd', 'paxos-standard', 'fidelity-digital-dollar',
+  'saturn-dollar', 'ondo-u-s-dollar-token', 'celo-dollar',
+  'openeden-open-dollar', 'rome-stablecoin']);
 const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'PYUSD', 'USDE', 'USDS', 'FRAX', 'LUSD', 'USDD', 'GHO', 'CRVUSD',
   'RLUSD', 'USDG', 'USD1', 'USDF', 'BFUSD', 'USDGO', 'SOFIUSD', 'USDTB', 'USX', 'AUSD', 'FRXUSD', 'USD.INFRA', 'USD0']);
 const isStablecoin = (c) => STABLECOIN_IDS.has(c.id) || STABLECOIN_SYMBOLS.has(String(c.symbol || '').toUpperCase());
@@ -1017,7 +1022,16 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
   let prevEnd = 0;
   let prevLabelWords = []; // the words the PREVIOUS number's own label used (round 12)
   while ((m = re.exec(text))) {
+    const ctxStart = prevEnd;
     const ctx = text.slice(prevEnd, m.index).toLowerCase();
+    // "1/2" is a portion, not two levels. Leave the words before it
+    // attached to the next percentage.
+    const bare = !m[3] && !m[1];
+    const fracLeft = /\/\s*$/.test(text.slice(0, m.index));
+    const fracRight = /^\s*\//.test(text.slice(m.index + m[0].length));
+    if (bare && (fracLeft || fracRight)) {
+      continue;
+    }
     prevEnd = re.lastIndex;
     const value = parseFloat(m[2]);
     if (isNaN(value)) continue;
@@ -1034,7 +1048,7 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       const afterTxt = text.slice(re.lastIndex).toLowerCase();
       // Shape 1: "cut the position by 10%" — the portion verb owns
       // the shape, so it drops even under a "Stop loss:" heading.
-      if (/(sell|selling|sold|cut|cutting|trim|trimming|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt)) { prevLabelWords = []; continue; }
+      if (/(sell|selling|sold|cut|cutting|trim|trimming|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt)) { prevEnd = ctxStart; prevLabelWords = []; continue; }
       // The nearest MEANINGFUL words on both sides — small glue
       // words (at, by, of, the, if, it…) are skipped, so "stop loss
       // at 10%" still hears "loss" (round 9).
@@ -1066,7 +1080,15 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // "take profit" after this number is a target, unless that pair
       // is sitting in front of the NEXT percentage.
       let takeProfit = segTokens.length >= 2 && segTokens[0].w === 'take' && segTokens[1].w === 'profit';
-      const beforeIsLabel = ['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'target', 'profit', 'up', 'rise', 'rises', 'gain', 'cut', 'sl', 'tp', 'sell', 'selling', 'trim', 'trimming', 'exit', 'close'].includes(nearest);
+      const PREFIX_LABELS = ['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'target', 'profit', 'up', 'rise', 'rises', 'gain', 'cut', 'cutting', 'sl', 'tp', 'sell', 'selling', 'sold', 'trim', 'trimming', 'exit', 'close', 'take', 'out', 'reduce'];
+      const PORTION_FILLERS = ['half', 'all', 'position', 'bag', 'holding'];
+      let prefixLabel = '';
+      for (let i = bWords.length - 1; i >= 0; i--) {
+        if (PORTION_FILLERS.includes(bWords[i])) continue;
+        prefixLabel = bWords[i];
+        break;
+      }
+      const beforeIsLabel = PREFIX_LABELS.includes(prefixLabel);
       const followedByNextPercent = (end) => /^[\s|\-–—:]*(?:(?:at|by|of|the|a|an|and)\s+)*[$]?[+-]?[\d.]+\s*%/.test(seg.slice(end));
       const labelEnd = (() => {
         if (!segTokens.length) return -1;
@@ -1090,25 +1112,31 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       }
       // "Sell 50% at 20%": a portion riding on a sell verb, with the
       // real level following after "at" — drop the portion.
-      if ((['sell', 'selling', 'trim', 'trimming', 'cut', 'cutting', 'reduce', 'exit', 'close'].includes(nearest) || (nearest === 'out' && bWords.includes('scale'))) && /^\s*at\s+[+-]?[\d.]+\s*%/.test(afterTxt)) { prevLabelWords = []; continue; }
+      if ((['sell', 'selling', 'trim', 'trimming', 'cut', 'cutting', 'reduce', 'exit', 'close'].includes(nearest) || (nearest === 'out' && bWords.includes('scale'))) && /^\s*at\s+[+-]?[\d.]+\s*%/.test(afterTxt)) { prevEnd = ctxStart; prevLabelWords = []; continue; }
       const namesPortion = /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt);
       // The word AFTER the number beats the word before it (round
       // 10): "stop at 20% profit" is a target — and the pair "take
       // profit" after a number is a target too (round 12). Before-
       // words decide when the after-side is silent, with the
       // downside verbs (fall/dip/drawdown…) counting as stops.
+      // "cut 20%, stop 10%": a comma hides the following "stop" from
+      // this number's clause, but that stop still belongs to the next
+      // percentage. Do not also read "cut" as this number's stop.
+      const laterStopLabel = /(?:^|[,;/]|\band\b)\s*(?:stop(?:\s+loss(?:es)?)?|sl)\b\s*(?:at\s+)?[$]?[+-]?[\d.]+\s*%/.test(afterTxt)
+        || (afterIsNextNumbersLabel && ['stop', 'sl'].includes(segTokens[0] && segTokens[0].w));
       let cls = '';
+
       if (takeProfit) cls = 'target';
       else if (STOP_AFTER.includes(afterWord)) cls = 'stop';
       else if (TARGET_AFTER.includes(afterWord)) cls = 'target';
       else if (['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'sl'].includes(nearest)
-        || (nearest === 'cut' && !namesPortion)) cls = 'stop';
+        || (nearest === 'cut' && !namesPortion && !laterStopLabel)) cls = 'stop';
       else if (['target', 'profit', 'up', 'rise', 'rises', 'gain', 'tp'].includes(nearest)) cls = 'target';
       prevLabelWords = labelWords;
       // "N% of the position" is a portion UNLESS a stop or target
       // word governs it — "10% of the position" drops, "down 10% of
       // the position" keeps its stop.
-      if (namesPortion && !cls) continue;
+      if (namesPortion && !cls) { prevEnd = ctxStart; continue; }
       let frac = value / 100;
       if (frac > 0 && cls === 'stop') frac = -frac;
       candidates.push(frac);
