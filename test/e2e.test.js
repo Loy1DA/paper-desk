@@ -136,7 +136,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run('updateSizeHint()');
   check('size hint shows % of paper cash', getEl('f-size-hint').textContent.includes('25.0%'));
   getEl('f-reason').value = 'Breakout over resistance with volume.';
-  getEl('f-exit').value = 'Take profit +20%, cut at -10%.';
+  getEl('f-exit-target').value = '20'; getEl('f-exit-stop').value = '10';
   await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   check('position opened', run('state.positions.length') === 1);
   check('cash reduced by size', run('state.cash') === 7_500);
@@ -148,7 +148,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('no rapid re-entry flag on a first buy of a different token', !getEl('modal-flags').innerHTML.includes('Rapid re-entry'));
   getEl('f-size').value = '1000';
   getEl('f-reason').value = 'Second planned position.';
-  getEl('f-exit').value = 'Exit at +15% or -8%.';
+  getEl('f-exit-target').value = '15'; getEl('f-exit-stop').value = '8';
   await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   check('second position opened', run('state.positions.length') === 2 && run('state.cash') === 6_500);
 
@@ -167,7 +167,6 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run(`closePosition('${posId}')`);
   run('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
   getEl('f-reason').value = 'Thesis broke; cutting per plan.';
-  getEl('f-exit').value = 'Exited fully at market.';
   await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   check('realized P&L booked at -$500', run('state.realized') === -500);
   check('cash after close is $8,500', run('state.cash') === 8_500);
@@ -376,7 +375,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run("openTradeModal('surge-token')");
   getEl('f-size').value = '1000';
   getEl('f-reason').value = 'Search-section position.';
-  getEl('f-exit').value = 'Exit at +25% or -10%.';
+  getEl('f-exit-target').value = '25'; getEl('f-exit-stop').value = '10';
   await getEl('trade-form')._handlers.submit({ preventDefault() {} })
   typeSearch('quiet'); // surge-token now hidden from the table
   surgePrice = 130;
@@ -1045,7 +1044,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     run11e("openTradeModal('plany')");
     g11e('chip-plan')._handlers.click();
     g11e('f-size').value = '1000';
-    g11e('f-exit').value = 'Take profit +20%, cut at -10%.';
+    g11e('f-exit-target').value = '20'; g11e('f-exit-stop').value = '10';
     await submit11e();
     planPrice = exitTo;
     await run11e('loadMarkets()');
@@ -1164,14 +1163,14 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     g14('f-coin-id').value !== 'tether' && !g14('trade-title').textContent.includes('Tether'));
   run14("openTradeModal('solx')");
   g14('f-size').value = '500';
-  g14('f-exit').value = 'Sell if -10%';
+  g14('f-exit-stop').value = '10';
   await submit14();
   const pid14 = run14('state.positions[0].id');
   auditPrice = 51; // within 2% of the 7-day low (50)
   await run14('loadMarkets()');
   run14(`closePosition('${pid14}')`);
   run14('setSellPct(100)'); // full exit intended (the box now opens on a 50% trim)
-  check('sell box keeps the exit plan from the buy', g14('f-exit').value === 'Sell if -10%');
+  check('sell box keeps the exit stop from the buy', g14('f-exit-stop').value === '10');
   check('sell box warns about selling the bottom BEFORE confirm',
     g14('modal-flags').innerHTML.includes('Sold the bottom'));
   auditPrice = 100;
@@ -1184,7 +1183,7 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('a partial sell seconds after entry is not a quick flip',
     flatRep.flipFlops.count === 0 && flatRep.flipFlops.total === 0);
   check('close log carries the plan that was sold under',
-    run14('state.log[state.log.length - 1].exitPlan') === 'Sell if -10%');
+    run14('state.log[state.log.length - 1].exitPlan') === 'stop 10%');
   run14("openTradeModal('solx')");
   check('no rapid re-entry after a partial sell (you never left)',
     !g14('modal-flags').innerHTML.includes('Rapid re-entry'));
@@ -1257,15 +1256,16 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('CSV carries sell %, hold time and the plan verdict',
     csv15.split('\n')[0].includes('sell_pct') && csv15.split('\n')[0].includes('plan_verdict') && csv15.split('\n')[0].includes('hold_seconds'));
 
-  // Plan verdicts: no more free "on plan" for losses; $ prices read too.
+  // Plan verdicts judge the two stored numbers only (the sentence
+  // reader was retired in the full-product audit build).
   check('a loss under a target-only plan is an unstopped loss, not "on plan"',
-    run15("planVerdictFor('Take profit +20%', -0.05, 100)") === 'unstopped loss');
+    run15("planVerdictFor(0.20, null, -0.05)") === 'unstopped loss');
   check('a loss inside a stated stop is on plan',
-    run15("planVerdictFor('Sell if -10%', -0.05, 100)") === 'on plan');
-  check('dollar-price plans are judged (target $150 on a $100 entry, exit +60%)',
-    run15("planVerdictFor('Sell at $150, cut at $80', 0.6, 100)") === 'past target');
-  check('dollar-price plans are judged (stop $80, exit -25%)',
-    run15("planVerdictFor('Sell at $150, cut at $80', -0.25, 100)") === 'through stop');
+    run15("planVerdictFor(null, -0.10, -0.05)") === 'on plan');
+  check('an exit past the target is past target',
+    run15("planVerdictFor(0.20, -0.10, 0.25)") === 'past target');
+  check('an exit through the stop is through stop',
+    run15("planVerdictFor(0.20, -0.10, -0.15)") === 'through stop');
 
   // The Bitcoin benchmark is pinned by the payload, not by the view:
   // no BTC in the list, benchmark +10 → +15% is weather, +20% is chasing.
@@ -1286,17 +1286,22 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('…but +20% against the same benchmark is chasing, in any view',
     g15b('modal-flags').innerHTML.includes('Chasing green'));
 
-  // ---- audit round 3 (Grok, 2026-12-03): price book, wallet session,
-  // lots, word-aware plan reader, long-tail search, slot stamps ----
-  // (a) the plan reader follows the words around the number
+  // ---- the full-product audit build: price book, wallet session,
+  // lots, numeric exit plans, long-tail search, slot stamps ----
+  // (a) verdicts come from the two stored numbers, never from words
   const t16 = buildContext();
   const run16 = t16.run, g16 = t16.getEl;
-  check('"Exit if down 10%" is a stop even without a minus sign',
-    run16("planVerdictFor('Exit if down 10%', -0.12, 100)") === 'through stop');
-  check('"Risk $50, sell at $150" — the $50 is risk, not a price; only the target counts',
-    run16("planVerdictFor('Risk $50, sell at $150', -0.05, 100)") === 'unstopped loss');
-  check('…and the same plan pays out as past target at +60%',
-    run16("planVerdictFor('Risk $50, sell at $150', 0.6, 100)") === 'past target');
+  check('a stop is judged from its number alone',
+    run16("planVerdictFor(null, -0.10, -0.12)") === 'through stop');
+  check('no numbers, no verdict — a written plan is never graded by guessing',
+    run16("planVerdictFor(null, null, -0.05)") === null &&
+    run16("planVerdictFor(null, null, 0.6)") === null);
+  check('an exit exactly on the stop is on plan; only past the slack is through',
+    run16("planVerdictFor(null, -0.10, -0.10)") === 'on plan' &&
+    run16("planVerdictFor(null, -0.10, -0.11)") === 'through stop');
+  check('an exit exactly on the target is on plan; only past the slack is past',
+    run16("planVerdictFor(0.20, null, 0.20)") === 'on plan' &&
+    run16("planVerdictFor(0.20, null, 0.21)") === 'past target');
   check('the round-3 stablecoins are blocked too (id and symbol)',
     run16("isStablecoin({ id: 'ripple-usd', symbol: 'rlusd' })") === true &&
     run16("isStablecoin({ id: 'whatever', symbol: 'usdtb' })") === true &&
@@ -1317,11 +1322,11 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   run16('state.positions[0].lots.forEach(l => { l.ts = Date.now() - 60 * 60000; })'); // first lot is an hour old
   run16("openTradeModal('lotc')");
   g16('f-size').value = '950'; // big add a moment ago: +9.5 LOT
-  g16('f-reason').value = ''; g16('f-exit').value = 'Add plan +5%';
+  g16('f-reason').value = ''; g16('f-exit-target').value = '5';
   await submit16();
   check('the add keeps the position\u2019s first exit plan (the add\u2019s plan lives on its log line)',
     run16('state.positions[0].exitPlan') === '' &&
-    run16("state.log.filter(e => e.type === 'open')[1].exitPlan") === 'Add plan +5%');
+    run16("state.log.filter(e => e.type === 'open')[1].exitPlan") === 'target 5%');
   check('the position now holds two lots', run16('state.positions[0].lots.length') === 2);
   run16(`closePosition('${run16('state.positions[0].id')}')`);
   run16('setSellPct(100)');
@@ -1358,83 +1363,35 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('…without polluting the screener list (the coin is tradeable, not listed)',
     run17('markets.length') === 1 && run17("tradeCoin('obscure-token').name") === 'Obscure Token');
 
-  // ---- audit round 4 (Grok, 2026-12-03): stale lists, "cut … of the
-  // position", the last two Solana dollar tokens ----
-  check('a portion is dropped entirely — "cut 10% of the position" earns no verdict at any exit',
-    run16("planVerdictFor('I will cut 10% of the position', -0.2, 100)") === null &&
-    run16("planVerdictFor('I will cut 10% of the position', 0.15, 100)") === null);
-  check('…in every portion shape: of my position, of my bag, of this holding, cut the position by',
-    run16("planVerdictFor('I will cut 10% of my position', -0.15, 100)") === null &&
-    run16("planVerdictFor('cut 10% of my bag', -0.15, 100)") === null &&
-    run16("planVerdictFor('cut 10% of this holding', -0.15, 100)") === null &&
-    run16("planVerdictFor('I will cut the position by 10%', -0.15, 100)") === null);
-  check('…and with no article at all, plus the reduce shapes (round 6)',
-    run16("planVerdictFor('Cut 10% of position', -0.15, 100)") === null &&
-    run16("planVerdictFor('Reduce the position by 10%', 0.15, 100)") === null &&
-    run16("planVerdictFor('Reduced my bag by 10%', -0.15, 100)") === null);
-  check('…but a price move wearing "of the position" stays a stop or a target (round 7)',
-    run16("planVerdictFor('Stop if down 10% of the position', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Exit if down 10% of my position', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Sell if it drops 10% of the position', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Take profit at 20% of the position', 0.25, 100)") === 'past target');
-  check('"Sell 25% of the position" is still just a portion — no verdict',
-    run16("planVerdictFor('Sell 25% of the position', -0.15, 100)") === null);
-  check('the word CLOSEST to the number decides, not words earlier in the plan (round 8)',
-    run16("planVerdictFor('Stop loss: sell 100% of the position if down 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Take profit: sell 50% of the position at +20%', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('Stop loss: cut the position by 10%', -0.15, 100)") === null &&
-    run16("planVerdictFor('Target: reduce the position by 20%', 0.25, 100)") === null);
-  check('up / rises are target words, and matching is whole-word ("download" is not "down")',
-    run16("planVerdictFor('Exit if up 20% of the position', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('sell if it rises 20% of the position', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('download 10% then hold', -0.15, 100)") === 'unstopped loss');
-  check('glue words are skipped and a bare "of the position" is a portion (round 9)',
-    run16("planVerdictFor('Stop loss at 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Sell if down by 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('down by 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('10% of the position', -0.15, 100)") === null &&
-    run16("planVerdictFor('exit 10% of the position', 0.15, 100)") === null &&
-    run16("planVerdictFor('scale out 10% of the position', 0.15, 100)") === null);
-  check('the word AFTER the number beats the word before it, and claimed words do not re-claim (round 10)',
-    run16("planVerdictFor('10% stop, 20% target', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('10% stop, 20% target', 0.15, 100)") === 'on plan' &&
-    run16("planVerdictFor('10% stop, 20% target', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('20% target, 10% stop', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('10% stop loss', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Stop at 20% profit', -0.15, 100)") === 'unstopped loss' &&
-    run16("planVerdictFor('Stop at 20% profit', 0.25, 100)") === 'past target');
-  check('after-words and downside verbs read as stops (round 10)',
-    run16("planVerdictFor('Exit on a 10% loss', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Sell if it falls 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Sell if it dips 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('10% below entry', -0.15, 100)") === 'through stop');
-  check('"Sell 50% at 20%" stores the target only; the portion rides along unjudged (round 10)',
-    run16("planVerdictFor('Sell 50% at 20%', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('Trim 25% at +20%', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('Sell half at 20%', 0.25, 100)") === 'past target');
+  // ---- the number boxes: validation, readable text, legacy plans ----
+  g16('f-exit-target').value = '20'; g16('f-exit-stop').value = '10';
+  check('the number boxes read as fractions (target +20%, stop −10%)',
+    run16('readExitNumbers().target') === 0.2 && run16('readExitNumbers().stop') === -0.1);
+  g16('f-exit-stop').value = '-10';
+  check('a stop typed with its minus sign stores the same −10%',
+    run16('readExitNumbers().stop') === -0.1);
+  g16('f-exit-target').value = ''; g16('f-exit-stop').value = '';
+  check('blank boxes mean no plan numbers at all',
+    run16('readExitNumbers().target') === null && run16('readExitNumbers().stop') === null);
+  g16('f-exit-target').value = '0';
+  check('a target of 0% is refused with the reason',
+    String(run16('readExitNumbers().error') || '').includes('Target must be a gain'));
+  g16('f-exit-target').value = ''; g16('f-exit-stop').value = '150';
+  check('a stop past 100% is refused with the reason',
+    String(run16('readExitNumbers().error') || '').includes('Stop must be a loss'));
+  g16('f-exit-stop').value = '';
+  check('the stored numbers read back as one line of plan text',
+    run16('exitPlanText(0.2, -0.1)') === 'target 20%, stop 10%' &&
+    run16('exitPlanText(null, -0.1)') === 'stop 10%' &&
+    run16('exitPlanText(null, null)') === '');
+  check('a written plan with no numbers is legacy — shown as written, never graded',
+    run16("isLegacyPlan({ exitPlan: 'Sell if -10%', exitTarget: null, exitStop: null })") === true &&
+    run16("isLegacyPlan({ exitPlan: 'target 20%, stop 10%', exitTarget: 0.2, exitStop: -0.1 })") === false &&
+    run16("isLegacyPlan({ exitPlan: '', exitTarget: null, exitStop: null })") === false);
   check('the round-10 optional stablecoins are blocked by id',
     run16("isStablecoin({ id: 'openusdt', symbol: 'usdt' })") === true &&
     run16("isStablecoin({ id: 'aquabank-btether', symbol: 'busdt' })") === true &&
     run16("isStablecoin({ id: 'evausdt', symbol: 'evausdt' })") === true);
-  check('a word after a comma or slash belongs to the next number, not this one (round 11)',
-    run16("planVerdictFor('target 20%, stop 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('target 20%, stop 10%', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('Target +20%, stop -10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('Target +20%, stop -10%', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('stop 10%, target 20%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('stop 10%, target 20%', 0.25, 100)") === 'past target');
-  check('with no punctuation, the label in front of the next percentage belongs to it (round 12)',
-    run16("planVerdictFor('target 20% stop 10%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('target 20% stop 10%', 0.25, 100)") === 'past target' &&
-    run16("planVerdictFor('stop 10% target 20%', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('stop 10% target 20%', 0.25, 100)") === 'past target');
-  check('"take profit" after a percentage is its target, and "stop loss" is never reused (round 12)',
-    run16("planVerdictFor('10% stop loss, 20% take profit', -0.15, 100)") === 'through stop' &&
-    run16("planVerdictFor('10% stop loss, 20% take profit', 0.25, 100)") === 'past target');
-  check('"sell if it drops 10%" stays a stop',
-    run16("planVerdictFor('sell if it drops 10%', -0.12, 100)") === 'through stop');
-  check('…while "cut at -10%" still reads as the stop it is',
-    run16("planVerdictFor('Take profit +20%, cut at -10%', -0.12, 100)") === 'through stop');
   check('WYLDS and CASH are blocked by their CoinGecko ids',
     run16("isStablecoin({ id: 'hastra-wrapped-ylds', symbol: 'wylds' })") === true &&
     run16("isStablecoin({ id: 'cash-4', symbol: 'cash' })") === true);
