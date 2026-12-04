@@ -134,6 +134,25 @@ const fmtUsd = (n, dp = 2) => {
   }
   return (v < 0 ? '-' : '') + '$' + Math.abs(v).toExponential(1);
 };
+// Two amounts in one "bigger than" sentence. If they are unequal but
+// fmtUsd would print them the same at 2 decimals, add decimals until
+// the printed texts differ. The comparison that raises the flag is
+// unchanged: it is still the raw sizeUsd > lc.sizeUsd.
+const fmtUsdPair = (a, b, dp = 2) => {
+  const left = Number(a);
+  const right = Number(b);
+  if (a == null || b == null || isNaN(left) || isNaN(right) || left === right) {
+    return [fmtUsd(a, dp), fmtUsd(b, dp)];
+  }
+  for (let d = dp; d <= 20; d++) {
+    const ta = fmtUsd(left, d);
+    const tb = fmtUsd(right, d);
+    if (ta !== tb) return [ta, tb];
+  }
+  const ea = (left < 0 ? '-' : '') + '$' + Math.abs(left).toExponential(16);
+  const eb = (right < 0 ? '-' : '') + '$' + Math.abs(right).toExponential(16);
+  return [ea, eb];
+};
 const fmtPrice = (n) => {
   if (n == null || isNaN(n) || n < 0) return '—';
   if (n >= 1) return fmtUsd(n, 2);
@@ -206,10 +225,12 @@ function computeOpenFlags(coin, now, sizeUsd) {
   }
   const lc = state.lastClose;
   if (sizeUsd > 0 && lc && lc.pnl < 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
-    flags.push(`⚑ Sizing up after a loss — this ${fmtUsd(sizeUsd, 2)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 2)} entry cost of the part you closed in the red ${minsAgo(lc.ts)} min ago. Doubling down, or a new plan?`);
+    const [shownSize, shownClosed] = fmtUsdPair(sizeUsd, lc.sizeUsd);
+    flags.push(`⚑ Sizing up after a loss — this ${shownSize} trade is bigger than the ${shownClosed} entry cost of the part you closed in the red ${minsAgo(lc.ts)} min ago. Doubling down, or a new plan?`);
   }
   if (sizeUsd > 0 && lc && lc.pnl > 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
-    flags.push(`⚑ Sizing up after a win — this ${fmtUsd(sizeUsd, 2)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 2)} entry cost of the part you closed in profit ${minsAgo(lc.ts)} min ago. House money is still your money.`);
+    const [shownSize, shownClosed] = fmtUsdPair(sizeUsd, lc.sizeUsd);
+    flags.push(`⚑ Sizing up after a win — this ${shownSize} trade is bigger than the ${shownClosed} entry cost of the part you closed in profit ${minsAgo(lc.ts)} min ago. House money is still your money.`);
   }
   const spark = sparkPrices(coin);
   if (spark.length && coin.current_price >= TOP_ZONE * Math.max(...spark)) {
