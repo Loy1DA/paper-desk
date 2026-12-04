@@ -1714,6 +1714,34 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('fix 3b: confirm on 100% sells the sub-$1 leftover',
     runF3b('state.positions.length') === 0);
 
+  // (10, fourth list) dollar sizes render at two decimals in the
+  // decision log and the position row — a $0.50 sale no longer logs
+  // as $1, and sub-dollar sales no longer log as $0.
+  const tF10 = buildContext(); const gF10 = tF10.getEl, runF10 = tF10.run;
+  tF10.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('doge-y', 'Dogecoin', 'doge', 1, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runF10('loadMarkets()');
+  const submitF10 = () => gF10('trade-form')._handlers.submit({ preventDefault() {} });
+  const sellF10 = async (pct) => {
+    runF10(`closePosition('${runF10('state.positions[0].id')}')`);
+    gF10('f-sell-pct').value = String(pct); gF10('f-sell-pct')._handlers.input();
+    await submitF10();
+  };
+  runF10("openTradeModal('doge-y')");
+  gF10('f-size').value = '1';
+  await submitF10();
+  check('fix 10: the position row shows its dollar size at two decimals',
+    gF10('positions-body').innerHTML.includes('($1.00'));
+  await sellF10(50);  // sells $0.50 of the position
+  await sellF10(50);  // sells $0.25
+  await sellF10(25);  // sells $0.0625
+  await sellF10(100); // sells the last $0.1875
+  const logHtmlF10 = gF10('log-list').innerHTML;
+  check('fix 10: the log shows $0.50, $0.25, $0.06 and $0.19 sales at two decimals',
+    logHtmlF10.includes('$0.50 @') && logHtmlF10.includes('$0.25 @') &&
+    logHtmlF10.includes('$0.06 @') && logHtmlF10.includes('$0.19 @'));
+
   // (9) hung requests time out; last good data stays on screen
   const tF9 = buildContext(); const gF9 = tF9.getEl, runF9 = tF9.run;
   const hang = (url, opts) => new Promise((_, rej) => {
