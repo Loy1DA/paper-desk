@@ -1019,7 +1019,20 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
   //   size / invest it's a dollar amount, not a price, and is ignored.
   const candidates = [];
   const re = /(\$)?\s*([+-]?\d+(?:\.\d+)?)\s*(%)?/g;
-  const text = String(exitPlan || '');
+  let text = String(exitPlan || '');
+  // Normalize spellings before the number scan. Do not change meaning
+  // of saved cases: only fold symbols and glued words into the forms
+  // the reader already understands.
+  text = text.replace(/@/g, ' at ');
+  text = text.replace(/=/g, ' at ');
+  text = text.replace(/\bpercent\b/gi, '%');
+  text = text.replace(/\bpercentage\b/gi, '%');
+  text = text.replace(/\bstoploss(?:es)?\b/gi, 'stop loss');
+  text = text.replace(/\bstopped\b/gi, 'stop');
+  text = text.replace(/\bstop-loss(?:es)?\b/gi, 'stop loss');
+  text = text.replace(/\btgt\b/gi, 'target');
+  text = text.replace(/\bpt\b/gi, 'target');
+
   let m;
   let prevEnd = 0;
   let prevLabelWords = []; // the words the PREVIOUS number's own label used (round 12)
@@ -1065,7 +1078,17 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
         && bWords.slice(bWords.length - prevLabelWords.length).join(' ') === prevLabelWords.join(' ')) {
         bWords = bWords.slice(0, bWords.length - prevLabelWords.length);
       }
-      const nearest = bWords.length ? bWords[bWords.length - 1] : '';
+      let nearest = bWords.length ? bWords[bWords.length - 1] : '';
+      // "stop below 10%", "stop under 10%", "stop out at 10%": the
+      // connector sits closest to the number, but the stop word before
+      // it is the label. Do not let the connector hide that stop.
+      const CONNECTOR_BEFORE = ['below', 'under', 'out'];
+      if (CONNECTOR_BEFORE.includes(nearest)) {
+        for (let i = bWords.length - 2; i >= 0; i--) {
+          if (['stop', 'sl', 'loss', 'losses'].includes(bWords[i])) { nearest = bWords[i]; break; }
+          if (!CONNECTOR_BEFORE.includes(bWords[i])) break;
+        }
+      }
       // After: the first meaningful word in the SAME clause (round
       // 11 splits at comma/semicolon/slash), with its position, so
       // two things can be checked: "take profit" as a pair, and the
@@ -1092,7 +1115,7 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       }
       const portionOnlyBefore = bWords.length > 0 && bWords.every((w) => PORTION_FILLERS.includes(w));
       const beforeIsLabel = PREFIX_LABELS.includes(prefixLabel) || portionOnlyBefore;
-      const followedByNextPercent = (end) => /^[\s|\-–—:]*(?:(?:at|by|of|the|a|an|and)\s+)*[$]?[+-]?[\d.]+\s*%/.test(seg.slice(end));
+      const followedByNextPercent = (end) => /^[\s|\-–—:=@]*(?:(?:at|by|of|the|a|an|and|is|below|under|out)\s+)*[$]?[+-]?[\d.]+\s*%/.test(seg.slice(end));
       const labelEnd = (() => {
         if (!segTokens.length) return -1;
         // Two-word labels: "stop loss", "take profit".
@@ -1109,13 +1132,21 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       // segment's words up to any hand-off word (a stop/target word
       // directly followed by a percentage belongs to that one).
       const labelWords = [];
+      const HANDOFF_STOPS = ['stop', 'loss', 'losses', 'sl', 'cut', 'bail', 'risk', 'trail', 'trailing'];
       for (const t of segTokens) {
         // A stop/target word in front of the next percentage belongs to
         // that next percentage when this one already has its own label,
         // even if "at" sits between the word and the percentage
         // ("target 20% stop at 10%"). Do not remember it as this
         // number's label, or the next number loses its stop.
-        if ((STOP_AFTER.includes(t.w) || TARGET_AFTER.includes(t.w)) && followedByNextPercent(t.end) && beforeIsLabel) break;
+        // Suffix form "20% target stop at 10%": this number's own label
+        // is the word right after it. A later stop word before the next
+        // percentage belongs to that next percentage. Do not treat the
+        // suffix itself as handed off: "20% stop loss at 10%" stays as
+        // it is, because "stop loss" is one label.
+        const alreadyHasSuffix = labelWords.some((w) => ['target', 'profit', 'tp', 'gain', 'up', 'stop', 'loss', 'sl'].includes(w));
+        const laterDifferentStop = HANDOFF_STOPS.includes(t.w) && !(labelWords.length === 1 && labelWords[0] === 'stop' && ['loss', 'losses'].includes(t.w));
+        if ((STOP_AFTER.includes(t.w) || TARGET_AFTER.includes(t.w) || ['cut', 'bail', 'risk', 'trail', 'trailing'].includes(t.w)) && followedByNextPercent(t.end) && (beforeIsLabel || (alreadyHasSuffix && laterDifferentStop && !beforeIsLabel))) break;
         if ((STOP_AFTER.includes(t.w) || TARGET_AFTER.includes(t.w)) && /^\s*[+-]?[\d.]+\s*%/.test(seg.slice(t.end))) break;
         labelWords.push(t.w);
       }
@@ -1138,7 +1169,7 @@ function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
       if (takeProfit) cls = 'target';
       else if (STOP_AFTER.includes(afterWord)) cls = 'stop';
       else if (TARGET_AFTER.includes(afterWord)) cls = 'target';
-      else if (['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'sl'].includes(nearest)
+      else if (['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'sl', 'bail', 'trail', 'trailing'].includes(nearest)
         || (nearest === 'cut' && !namesPortion && !laterStopLabel)) cls = 'stop';
       else if (['target', 'profit', 'up', 'rise', 'rises', 'gain', 'tp'].includes(nearest)) cls = 'target';
       prevLabelWords = labelWords;
