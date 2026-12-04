@@ -679,7 +679,7 @@ function renderPositions() {
     const avail = sellAvailability(p);
     return `<tr>
       <td><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.symbol.toUpperCase())}</span></td>
-      <td>${p.qty.toLocaleString('en-US', { maximumFractionDigits: 6 })} (${fmtUsd(p.qty * (now != null ? now : p.entryPrice), 0)}${missing ? ' at cost — no price seen yet' : ''})</td>
+      <td>${p.qty.toLocaleString('en-US', { maximumFractionDigits: 6 })} (${fmtUsd(p.qty * (now != null ? now : p.entryPrice), 2)}${missing ? ' at cost — no price seen yet' : ''})</td>
       <td>${fmtPrice(p.entryPrice)}</td>
       <td>${missing ? '—' : fmtPrice(now)}${stale ? ' <span class="muted small">(last known)</span>' : ''}</td>
       <td class="${pnlClass}">${missing ? '—' : `${fmtUsd(pnl)} (${fmtPct(pnlPct)})`}</td>
@@ -945,7 +945,7 @@ function renderLog() {
       <div class="head">
         <span><strong>${e.type === 'open' ? 'OPEN' : 'CLOSE'} ${esc(e.symbol.toUpperCase())}</strong>
         ${(e.flags || []).map((f) => `<span class="flag" title="${esc(f)}">${esc(f.split(' — ')[0].replace(/^⚑\s*/, ''))}</span>`).join('')}</span>
-        <span class="muted">${new Date(e.ts).toLocaleString()} · ${fmtUsd(e.sizeUsd, 0)} @ ${fmtPrice(e.price)}
+        <span class="muted">${new Date(e.ts).toLocaleString()} · ${fmtUsd(e.sizeUsd, 2)} @ ${fmtPrice(e.price)}
         ${e.type === 'close' ? ` · P&amp;L <span class="${e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : 'muted'}">${fmtUsd(e.pnl)}</span>${e.sellPct && e.sellPct < 100 ? ` · sold ${e.sellPct}%` : ''}` : ''}${e.slot ? ` · Solana slot reading ${Number(e.slot).toLocaleString('en-US')}${e.slotCached ? ' (cached)' : ''}` : ''}${e.wallet ? ` · wallet ${esc(shortWallet(e.wallet))}` : ''}</span>
       </div>
       <p><strong>Reason:</strong> ${esc(e.reason) || '—'}</p>
