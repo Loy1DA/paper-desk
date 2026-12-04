@@ -36,7 +36,8 @@ scored against the ones right before them. P&L is displayed in full —
 win rate, realized P&L, payoff ratio — and never scored: the grade
 judges decisions, not outcomes. The report also measures plan fidelity
 (how often you stated a plan, your results split by stated reason, and
-whether exits landed inside the exit plan you wrote) — printed, never
+whether exits landed inside the exit plan — two numbers, a target
+percent and a stop percent) — printed, never
 scored. A reason is welcome — one tap on a chip, or a sentence of your
 own — but it is never required, and no flag ever depends on it.
 
