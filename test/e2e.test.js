@@ -24,6 +24,40 @@ function check(name, cond) {
 }
 const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 
+// ---------------- controlled clock ----------------
+// Why this exists: every trade in this suite is submitted in a tight
+// loop, and the app stamps each log entry with Date.now(). Two trades
+// can land in the same millisecond. The report code orders and windows
+// history by those stamps (a close and the opens "after" it; the opens
+// before a slice boundary), so a tie silently moves an entry across a
+// boundary and the same scenario scores differently from run to run
+// (You vs You delta +12 vs +8; tilt window 3 vs 2 opens). A real person
+// cannot confirm two trades inside one millisecond, so the test must
+// not either. Inside the app's sandbox, Date.now() is the real clock
+// but never returns a value it already returned: a tie is bumped by 1 ms.
+// Same-millisecond timing is thereby ruled out; nothing else about time changes
+// (hold-time, freshness and 30-minute-window checks all still run on
+// real, monotonic milliseconds).
+let lastClockMs = 0;
+const strictClock = () => {
+  const real = Date.now();
+  lastClockMs = real > lastClockMs ? real : lastClockMs + 1;
+  return lastClockMs;
+};
+const installStrictClock = (context) => {
+  context.__strictClock = strictClock;
+  vm.runInContext(`(() => {
+    const RealDate = Date;
+    const clock = globalThis.__strictClock;
+    delete globalThis.__strictClock;
+    class StrictDate extends RealDate {
+      constructor(...args) { if (args.length === 0) super(clock()); else super(...args); }
+      static now() { return clock(); }
+    }
+    globalThis.Date = StrictDate;
+  })()`, context);
+};
+
 // ---------------- fake DOM ----------------
 function makeElement(id, registry) {
   const el = {
@@ -92,6 +126,7 @@ function buildContext(seed) {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  installStrictClock(sandbox);
 
   const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   vm.runInContext(src, sandbox, { filename: 'app.js' });
@@ -1791,6 +1826,106 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await runF9('loadCooking()');
   check('fix 9: a hung cooking request keeps the list already on screen',
     gF9('cooking-list').innerHTML.includes('Stay Plate'));
+
+  // ---- Stored-data validation (2026-12-04, Eric's spec) ---------
+  // The eight named assets stay buyable: the stablecoin lists are
+  // NOT extended to them.
+  const tV0 = buildContext(); const runV0 = tV0.run, gV0 = tV0.getEl;
+  const namedIds = ['galaxy-usdt-quality', 'galaxy-usdc-quality', 'galaxy-usdc-quality-base', 'aave-gusd', 'geist-usdc', 'usdtez', 'fxarbusdtry', 'syrupusdt'];
+  check('spec: the eight named assets are NOT blocked',
+    namedIds.every((id) => runV0(`isStablecoin({ id: '${id}', symbol: 'zzz' })`) === false));
+  tV0.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('galaxy-usdt-quality', 'Galaxy USDT Quality', 'gusdtq', 1.01, 0), coin('bitcoin', 'Bitcoin', 'btc', 100, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runV0('loadMarkets()');
+  check('spec: Galaxy USDT Quality carries a Paper buy button',
+    gV0('screener-body').innerHTML.includes('data-trade="galaxy-usdt-quality"'));
+
+  // A log of [{}] must not show "CLOSE Invalid Date".
+  const tV1 = buildContext({ 'uvutrades.v1': JSON.stringify({ cash: 10000, realized: 0, positions: [], log: [{}], lastCloseByCoin: {}, lastFullCloseByCoin: {} }) });
+  tV1.run('renderAccount(); renderPositions(); renderLog();');
+  check('spec: a log of [{}] shows no CLOSE Invalid Date',
+    tV1.run('state.log.length') === 0 && !tV1.getEl('log-list').innerHTML.includes('Invalid Date'));
+
+  // A position with no quantity, or a quantity stored as text, must
+  // not show a zero-quantity row; the valid position is untouched.
+  const tV2 = buildContext({ 'uvutrades.v1': JSON.stringify({ cash: 9000, realized: 0, positions: [
+    { id: 'a', coinId: 'bitcoin', symbol: 'BTC', name: 'Bitcoin', entryPrice: 100, openedAt: 1700000000000 },
+    { id: 'b', coinId: 'ethereum', symbol: 'ETH', name: 'Ethereum', qty: '5', entryPrice: 100, openedAt: 1700000000000 },
+    { id: 'c', coinId: 'solana', symbol: 'SOL', name: 'Solana', qty: 1, entryPrice: 10, openedAt: 1700000000000 },
+  ], log: [], lastCloseByCoin: {}, lastFullCloseByCoin: {} }) });
+  tV2.run('renderAccount(); renderPositions(); renderLog();');
+  check('spec: missing/text quantities are not shown; the valid position and cash are',
+    tV2.run('state.positions.length') === 1 && tV2.run('state.positions[0].coinId') === 'solana' &&
+    !tV2.getEl('positions-body').innerHTML.includes('Bitcoin') && !tV2.getEl('positions-body').innerHTML.includes('Ethereum') &&
+    tV2.getEl('stat-cash').textContent === '$9,000.00');
+
+  // Cash "abc": no dash, the can't-read wording instead, no buy or
+  // sell uses it, and the original saved text survives load plus a
+  // price refresh.
+  const badSave = JSON.stringify({ cash: 'abc', realized: 0, positions: [
+    { id: 'c', coinId: 'solana', symbol: 'SOL', name: 'Solana', qty: 1, entryPrice: 10, openedAt: 1700000000000, lots: [{ ts: 1700000000000, qty: 1, price: 10 }] },
+  ], log: [], lastCloseByCoin: {}, lastFullCloseByCoin: {} });
+  const tV3 = buildContext({ 'uvutrades.v1': badSave });
+  const runV3 = tV3.run, gV3 = tV3.getEl;
+  tV3.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('solana', 'Solana', 'sol', 12, 0), coin('bitcoin', 'Bitcoin', 'btc', 100, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runV3('loadMarkets()');
+  runV3('renderAccount(); renderPositions(); renderLog();');
+  check('spec: cash "abc" is stated as unreadable, never a dash',
+    gV3('stat-cash').textContent === 'Saved cash cannot be read.' && gV3('stat-equity').textContent === 'Saved cash cannot be read.');
+  runV3("openTradeModal('bitcoin')");
+  gV3('f-size').value = '100';
+  await gV3('trade-form')._handlers.submit({ preventDefault() {} });
+  check('spec: no buy can go through while cash is unreadable',
+    runV3('state.log.length') === 0 && runV3('state.positions.length') === 1 &&
+    runV3("localStorage.getItem('uvutrades.v1')") === badSave);
+  runV3("closePosition('c')");
+  check('spec: no sell can start while cash is unreadable',
+    runV3('state.positions.length') === 1 && runV3('state.log.length') === 0 &&
+    gV3('f-coin-id').value !== 'c');
+  await runV3('runConfirm()');
+  check('spec: the trade execution itself refuses unreadable cash',
+    runV3('state.log.length') === 0 && runV3('state.positions.length') === 1);
+  check('spec: the original saved text is unchanged after load and a price refresh',
+    runV3("localStorage.getItem('uvutrades.v1')") === badSave);
+
+  // With a bad position present (missing quantity; quantity as
+  // text), the ORIGINAL saved text must still be in localStorage
+  // after the page loads and again after a price refresh — the
+  // first price load must not save the cleaned copy back.
+  const badPosSave = JSON.stringify({ cash: 9000, realized: 0, positions: [
+    { id: 'a', coinId: 'bitcoin', symbol: 'BTC', name: 'Bitcoin', entryPrice: 100, openedAt: 1700000000000 },
+    { id: 'b', coinId: 'ethereum', symbol: 'ETH', name: 'Ethereum', qty: '5', entryPrice: 100, openedAt: 1700000000000 },
+    { id: 'c', coinId: 'solana', symbol: 'SOL', name: 'Solana', qty: 1, entryPrice: 10, openedAt: 1700000000000 },
+  ], log: [], lastCloseByCoin: {}, lastFullCloseByCoin: {} });
+  const tV5 = buildContext({ 'uvutrades.v1': badPosSave });
+  const runV5 = tV5.run;
+  check('spec: after page load, the original text survives a bad position',
+    runV5("localStorage.getItem('uvutrades.v1')") === badPosSave);
+  tV5.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('solana', 'Solana', 'sol', 12, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runV5('loadMarkets()');
+  check('spec: after a price refresh, the original text still survives a bad position',
+    runV5("localStorage.getItem('uvutrades.v1')") === badPosSave);
+
+  // A $100 buy while cash is "abc" must not go through and must not
+  // save cash as null — even a direct save() writes nothing.
+  runV3("document.getElementById('f-size').value = '100'");
+  await runV3('runConfirm()');
+  runV3('save()');
+  check('spec: a $100 buy with cash "abc" does not go through and cash is never saved as null',
+    runV3('state.log.length') === 0 && runV3('state.positions.length') === 1 &&
+    runV3("localStorage.getItem('uvutrades.v1')") === badSave &&
+    runV3("localStorage.getItem('uvutrades.v1')").includes('"cash":"abc"'));
+
+  // A normal $10,000 account still reads as $10,000.
+  const tV4 = buildContext();
+  tV4.run('renderAccount(); renderPositions(); renderLog();');
+  check('spec: a normal account shows its $10,000',
+    tV4.getEl('stat-cash').textContent === '$10,000.00');
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
