@@ -1742,6 +1742,29 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     logHtmlF10.includes('$0.50 @') && logHtmlF10.includes('$0.25 @') &&
     logHtmlF10.includes('$0.06 @') && logHtmlF10.includes('$0.19 @'));
 
+  // (11, fifth list) averaging down ignores floating-point noise:
+  // repeated adds at one price can blend the stored entry a hair
+  // above that price (1548.0400000000002) — only a real dip flags.
+  const tF11 = buildContext(); const runF11 = tF11.run;
+  runF11("state.positions.push({ id: 'px', coinId: 'ethereum', symbol: 'eth', name: 'Ethereum', qty: 0.03, entryPrice: 1548.0400000000002, openedAt: 1, reason: '', exitPlan: '', flags: [], lots: [] })");
+  check('fix 11: an entry a float-hair above the price is not averaging down',
+    !runF11("computeOpenFlags({ id: 'ethereum', symbol: 'eth', current_price: 1548.04, price_change_percentage_24h: 0 }, Date.now(), 50).join(' ')").includes('Averaging down'));
+  check('fix 11: a real 0.04% dip still flags, as "0.04% underwater"',
+    runF11("computeOpenFlags({ id: 'ethereum', symbol: 'eth', current_price: 1548.04 * 0.9996, price_change_percentage_24h: 0 }, Date.now(), 50).join(' ')").includes('0.04% underwater'));
+  const tF11b = buildContext(); const gF11b = tF11b.getEl, runF11b = tF11b.run;
+  tF11b.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('ethereum', 'Ethereum', 'eth', 1548.04, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runF11b('loadMarkets()');
+  for (let i = 0; i < 6; i++) {
+    runF11b("openTradeModal('ethereum')");
+    gF11b('f-size').value = '50';
+    await gF11b('trade-form')._handlers.submit({ preventDefault() {} });
+  }
+  check('fix 11: six $50 Ethereum buys at one price — none flags averaging down',
+    runF11b("state.log.filter(e => e.type === 'open').every(e => !e.flags.join(' ').includes('Averaging down'))") === true &&
+    runF11b("state.log.filter(e => e.type === 'open').length") === 6);
+
   // (9) hung requests time out; last good data stays on screen
   const tF9 = buildContext(); const gF9 = tF9.getEl, runF9 = tF9.run;
   const hang = (url, opts) => new Promise((_, rej) => {
