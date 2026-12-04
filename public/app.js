@@ -84,9 +84,24 @@ function load() {
       // with no symbol is kept, with the symbol treated as blank.
       if (!Array.isArray(s.positions)) s.positions = [];
       if (!Array.isArray(s.log)) s.log = [];
+      // Entries that are null or not plain objects are dropped (only
+      // those); kept entries get blank/zero stand-ins for missing
+      // fields so render never throws. Cash is left as saved.
+      const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+      s.positions = s.positions.filter(isObj);
       for (const p of s.positions) {
-        if (p && typeof p === 'object' && p.symbol == null) p.symbol = '';
+        if (typeof p.symbol !== 'string') p.symbol = p.symbol == null ? '' : String(p.symbol);
+        if (typeof p.qty !== 'number' || !isFinite(p.qty)) p.qty = 0;
+        if (typeof p.entryPrice !== 'number' || !isFinite(p.entryPrice)) p.entryPrice = 0;
       }
+      s.log = s.log.filter(isObj);
+      for (const e of s.log) {
+        if (typeof e.symbol !== 'string') e.symbol = e.symbol == null ? '' : String(e.symbol);
+        if (e.flags != null && !Array.isArray(e.flags)) e.flags = [];
+        if (Array.isArray(e.flags)) e.flags = e.flags.filter((f) => typeof f === 'string');
+      }
+      if (!isObj(s.lastCloseByCoin)) s.lastCloseByCoin = {};
+      if (!isObj(s.lastFullCloseByCoin)) s.lastFullCloseByCoin = {};
       return s;
     }
   } catch { /* corrupted storage -> fresh account */ }
@@ -98,8 +113,27 @@ function save() {
 }
 
 // ---------------- formatting ----------------
-const fmtUsd = (n, dp = 2) => (n == null || isNaN(n)) ? '—' :
-  '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+// The minus goes before the '$' (-$60.00), and a magnitude that draws
+// as zero never carries a minus. usdText draws exactly dp decimals.
+const usdText = (n, dp) => {
+  const v = Number(n);
+  const body = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+  return (v < 0 && /[1-9]/.test(body) ? '-' : '') + '$' + body;
+};
+// fmtUsd: a nonzero amount that would draw as zero at dp decimals gets
+// more decimals until it doesn't (cap 20), then a 2-significant-digit
+// exponential ($1.0e-21). Amounts already nonzero at dp are unchanged.
+const fmtUsd = (n, dp = 2) => {
+  if (n == null || isNaN(n)) return '—';
+  const v = Number(n);
+  let text = usdText(v, dp);
+  if (v === 0 || !isFinite(v) || /[1-9]/.test(text)) return text;
+  for (let d = dp + 1; d <= 20; d++) {
+    text = usdText(v, d);
+    if (/[1-9]/.test(text)) return text;
+  }
+  return (v < 0 ? '-' : '') + '$' + Math.abs(v).toExponential(1);
+};
 const fmtPrice = (n) => {
   if (n == null || isNaN(n) || n < 0) return '—';
   if (n >= 1) return fmtUsd(n, 2);
@@ -111,13 +145,18 @@ const fmtPrice = (n) => {
   // for a nonzero price, and must not round up to $1.
   let dp = 6;
   while (dp < 20) {
-    const text = fmtUsd(n, dp);
+    const text = usdText(n, dp);
     const shown = Number(text.replace(/[$,]/g, ''));
     const sigDigits = text.replace(/[^0-9]/g, '').replace(/^0+/, '').length;
     if (shown !== 0 && shown < 1 && sigDigits >= 2) break;
     dp++;
   }
-  return fmtUsd(n, dp);
+  // At the 20-decimal cap a nonzero price can still draw as zero or
+  // with one significant digit: fall back to 2 significant digits.
+  const capped = usdText(n, dp);
+  const cappedSig = capped.replace(/[^0-9]/g, '').replace(/^0+/, '').length;
+  if (Number(capped.replace(/[$,]/g, '')) === 0 || cappedSig < 2) return '$' + n.toExponential(1);
+  return capped;
 };
 const fmtPct = (n) => (n == null || isNaN(n)) ? '—' : (n >= 0 ? '+' : '') + n.toFixed(2) + '%';
 const fmtBig = (n) => (n == null || isNaN(n)) ? '—' : '$' + Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(n);
@@ -167,10 +206,10 @@ function computeOpenFlags(coin, now, sizeUsd) {
   }
   const lc = state.lastClose;
   if (sizeUsd > 0 && lc && lc.pnl < 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
-    flags.push(`⚑ Sizing up after a loss — this ${fmtUsd(sizeUsd, 0)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 0)} you closed in the red ${minsAgo(lc.ts)} min ago. Doubling down, or a new plan?`);
+    flags.push(`⚑ Sizing up after a loss — this ${fmtUsd(sizeUsd, 2)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 2)} entry cost of the part you closed in the red ${minsAgo(lc.ts)} min ago. Doubling down, or a new plan?`);
   }
   if (sizeUsd > 0 && lc && lc.pnl > 0 && now - lc.ts < ESCALATION_WINDOW_MS && sizeUsd > lc.sizeUsd) {
-    flags.push(`⚑ Sizing up after a win — this ${fmtUsd(sizeUsd, 0)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 0)} you closed in profit ${minsAgo(lc.ts)} min ago. House money is still your money.`);
+    flags.push(`⚑ Sizing up after a win — this ${fmtUsd(sizeUsd, 2)} trade is bigger than the ${fmtUsd(lc.sizeUsd, 2)} entry cost of the part you closed in profit ${minsAgo(lc.ts)} min ago. House money is still your money.`);
   }
   const spark = sparkPrices(coin);
   if (spark.length && coin.current_price >= TOP_ZONE * Math.max(...spark)) {
@@ -180,7 +219,9 @@ function computeOpenFlags(coin, now, sizeUsd) {
   const underwater = state.positions.find((p) => p.coinId === coin.id && coin.current_price < p.entryPrice);
   if (underwater) {
     const pctUnder = ((underwater.entryPrice - coin.current_price) / underwater.entryPrice) * 100;
-    flags.push(`⚑ Averaging down — you're adding to a position that's ${pctUnder.toFixed(1)}% underwater. New information, or refusing to be wrong?`);
+    let underDp = 1;
+    while (pctUnder > 0 && Number(pctUnder.toFixed(underDp)) === 0 && underDp < 20) underDp++;
+    flags.push(`⚑ Averaging down — you're adding to a position that's ${pctUnder.toFixed(underDp)}% underwater. New information, or refusing to be wrong?`);
   }
   if (trendingCoinIds.has(coin.id)) {
     const rank = trendingRank.get(coin.id);
@@ -886,7 +927,7 @@ function martingalePattern(entries = state.log) {
 function martingaleSentence(entries = state.log) {
   const m = martingalePattern(entries);
   if (!m) return null;
-  return `Pattern noticed: martingale escalation — after losses, your trade size kept climbing (${m.sizes.map((s) => fmtUsd(s, 0)).join(' → ')}). Raising the bet doesn't raise the odds.`;
+  return `Pattern noticed: martingale escalation — after losses, your trade size kept climbing (${m.sizes.map((s) => fmtUsd(s, 2)).join(' → ')}). Raising the bet doesn't raise the odds.`;
 }
 
 // Behavior pattern (aggregate): the pace break — a burst of trading far
