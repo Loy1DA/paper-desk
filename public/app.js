@@ -101,13 +101,19 @@ function save() {
 const fmtUsd = (n, dp = 2) => (n == null || isNaN(n)) ? '—' :
   '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
 const fmtPrice = (n) => {
-  if (n == null || isNaN(n)) return '—';
+  if (n == null || isNaN(n) || n < 0) return '—';
   if (n >= 1) return fmtUsd(n, 2);
-  if (n === 0) return fmtUsd(0, 2);
-  // Under $1: enough decimals for two significant digits, so a nonzero
-  // price never displays as $0.000000 (the long tail lives down here).
-  const leadingZeros = -Math.floor(Math.log10(n)) - 1;
-  const dp = Math.min(20, Math.max(2, leadingZeros + 2));
+  // Under $1: at least 6 decimal places. More only when 6 would show
+  // a nonzero price as $0.000000 (Baby Doge keeps its digits), or when
+  // the display would round up to $1.00 while the price is below $1.
+  let dp = 6;
+  if (n > 0) {
+    while (dp < 20) {
+      const shown = Number(n.toFixed(dp));
+      if (shown !== 0 && shown < 1) break;
+      dp++;
+    }
+  }
   return fmtUsd(n, dp);
 };
 const fmtPct = (n) => (n == null || isNaN(n)) ? '—' : (n >= 0 ? '+' : '') + n.toFixed(2) + '%';
@@ -1517,13 +1523,17 @@ function setSellPct(pct, fromInput) {
   if (!(v > 0)) return;
   sellPct = Math.min(100, v);
   const input = document.getElementById('f-sell-pct');
-  // The box, the lit chip, and the summary always show the SAME
-  // percent: a typed 150 becomes 100 in the box too, not just in the
-  // sale (the summary reads sellPct, so syncing the box syncs all 3).
-  if (input && Number(input.value) !== sellPct) input.value = String(sellPct);
+  if (input && !fromInput) input.value = String(sellPct);
   form.querySelectorAll('.sell-pct').forEach((b) =>
     b.classList.toggle('chip-on', Number(b.dataset.pct) === sellPct));
   updateSellSummary();
+}
+// The box holds no valid percent (blank, under 1, over 100): no chip
+// claims a selection and the summary makes no claim either.
+function markSellInvalid() {
+  form.querySelectorAll('.sell-pct').forEach((b) => b.classList.remove('chip-on'));
+  const el = document.getElementById('f-sell-summary');
+  if (el) el.textContent = '';
 }
 
 function currentClosePosition() {
@@ -1551,14 +1561,13 @@ form.querySelectorAll('.sell-pct').forEach((b) =>
 const sellPctInput = document.getElementById('f-sell-pct');
 if (sellPctInput) {
   sellPctInput.addEventListener('input', () => {
-    const raw = sellPctInput.value.trim();
-    const v = parseFloat(raw);
-    // Blank or under 1: the percent already selected stands — the box
-    // goes back to showing it (the box opens on 50%, so a blank box
-    // at open stays 50%). Over 100: setSellPct clamps to 100 and
-    // writes 100 back into the box.
-    if (raw === '' || !(v >= 1)) { sellPctInput.value = String(sellPct); return; }
-    setSellPct(v, true);
+    const raw = parseFloat(sellPctInput.value);
+    // Typing is never rewritten and never clamped: the box may sit
+    // empty or out of range mid-edit. Only a valid 1-100 percent
+    // moves the chips and the summary; Confirm re-reads the box and
+    // refuses anything outside 1-100.
+    if (!isNaN(raw) && raw >= 1 && raw <= 100) setSellPct(raw, true);
+    else markSellInvalid();
   });
 }
 
@@ -1694,7 +1703,18 @@ async function runConfirm() {
   // tradeBoxSession, and a changed session writes nothing.
   const boxId = document.getElementById('f-coin-id').value;
   const sizeUsd = parseFloat(document.getElementById('f-size').value);
-  const pctSoldAtConfirm = sellPct;
+  // The sell percent is read from the BOX at Confirm (typing is never
+  // clamped or rewritten, so this is where the range is enforced):
+  // blank, under 1, or over 100 writes no trade.
+  let pctSoldAtConfirm = sellPct;
+  if (side === 'close') {
+    const pctRaw = parseFloat(document.getElementById('f-sell-pct').value);
+    if (isNaN(pctRaw) || pctRaw < 1 || pctRaw > 100) {
+      alert('Enter a sell percent from 1 to 100, or tap one of the percent chips.');
+      return;
+    }
+    pctSoldAtConfirm = Math.round(pctRaw);
+  }
   // The slot stamped on this trade is the reading returned at confirm.
   // The server can answer from a cache up to about 30 seconds old.
   // A failed or timed-out fetch leaves the stamp blank.
