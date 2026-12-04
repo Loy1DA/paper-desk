@@ -65,14 +65,14 @@ for a card on file for account verification even for tiny apps.
 ## Option D — any VPS / Node host
 
 ```bash
-git clone <repo> && cd long-tail-entry
+git clone https://github.com/Loy1DA/uvutrades && cd uvutrades
 PORT=8080 npm start          # or under pm2/systemd, behind a reverse proxy
 ```
 
 ## After deploying (owner's checklist)
 
 - [ ] Open the live URL: screener shows real prices (not the stub banner).
-- [ ] Put the URL in `README.md` (replace the `[TODO]` demo link) and in the
+- [ ] The live URL https://paper-desk-tc1w.onrender.com/ is already in `README.md`. Put it in the
       Superteam Earn submission.
 - [ ] If the Analyst key has arrived, set `COINGECKO_API_KEY` in the host's
       env settings and confirm `/api/health` reports `apiKeyConfigured: true`.
