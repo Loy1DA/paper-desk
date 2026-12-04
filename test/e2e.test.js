@@ -78,7 +78,7 @@ function buildContext(seed) {
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k),
     },
-    fetch: (url) => fetchImpl(url),
+    fetch: (url, opts) => fetchImpl(url, opts),
     alert: () => {},
     confirm: () => true,
     document: {
@@ -1545,6 +1545,136 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   await t18b.getEl('wallet-btn')._handlers.click(); // disconnect in the restored session
   check('disconnect clears the remembered session and returns to guest',
     t18b.run("localStorage.getItem('uvutrades.wallet')") === null && t18b.run('walletKey') === null);
+
+  // ---- Eric's fix list (2026-12-03, post-audit): ten scoped items ----
+  // (1) chasing green needs the token itself up >8%, not just ahead
+  const tF1 = buildContext(); const gF1 = tF1.getEl, runF1 = tF1.run;
+  tF1.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('bitcoin', 'Bitcoin', 'btc', 100, -12), coin('tiny', 'Tiny', 'tny', 50, 0.0086), coin('big', 'Big', 'big', 50, 20)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runF1('loadMarkets()');
+  runF1("openTradeModal('tiny')");
+  check('fix 1: a token up 0.0086% with Bitcoin down 12% is NOT chasing green',
+    !gF1('modal-flags').innerHTML.includes('Chasing green'));
+  runF1("openTradeModal('big')");
+  check('fix 1: a token up 20% and ahead of Bitcoin still is',
+    gF1('modal-flags').innerHTML.includes('Chasing green'));
+
+  // (2) mgusd blocked by id only — never by symbol
+  check('fix 2: mgusd is a stablecoin by id, and only by id',
+    runF1("isStablecoin({ id: 'mgusd', symbol: 'whatever' })") === true &&
+    runF1("isStablecoin({ id: 'some-other-token', symbol: 'mgusd' })") === false);
+
+  // (5) tiny prices never display as $0.000000
+  check('fix 5: fmtPrice shows significant digits under $1',
+    runF1('fmtPrice(0.0000004)') === '$0.00000040' &&
+    runF1('fmtPrice(0.0000123)') === '$0.000012' &&
+    runF1('fmtPrice(0.5)') === '$0.50' &&
+    runF1('fmtPrice(0)') === '$0.00' &&
+    runF1('fmtPrice(100)') === '$100.00');
+
+  // (6) CSV formula cells are prefixed; plain numbers are not
+  const tF6 = buildContext(); const runF6 = tF6.run;
+  runF6("state.log.push({ ts: 1, type: 'close', symbol: 'X', name: 'X', sizeUsd: 1, price: 1, pnl: -12.5, sellPct: 100, holdMs: 1000, planVerdict: '', slot: null, wallet: '', reason: '=SUM(A1:A2)', exitPlan: '', flags: [] })");
+  runF6("state.log.push({ ts: 2, type: 'open', symbol: 'Y', name: 'Y', sizeUsd: 1, price: 1, reason: '@handle', exitPlan: '', flags: [] })");
+  const csvF6 = runF6('logToCsv()');
+  check('fix 6: formula-leading reasons are quote-prefixed, a real -12.5 stays numeric',
+    csvF6.includes("'=SUM(A1:A2)") && csvF6.includes("'@handle") &&
+    csvF6.includes(',-12.5,') && !csvF6.includes("'-12.5"));
+
+  // (7) readable-but-wrong-shaped saves are repaired, not wiped
+  const tF7 = buildContext({ 'uvutrades.v1': JSON.stringify({ cash: 4321, realized: 0, positions: null, log: 'x', lastCloseByCoin: {}, lastFullCloseByCoin: {} }) });
+  check('fix 7: non-array positions/log become empty; the rest of the account survives',
+    tF7.run('state.cash') === 4321 && tF7.run('state.positions.length') === 0 && tF7.run('state.log.length') === 0);
+  const tF7b = buildContext({ 'uvutrades.v1': JSON.stringify({ cash: 9000, realized: 0, positions: [{ id: 'p1', coinId: 'zzz', name: 'Zzz', qty: 1, entryPrice: 10, openedAt: 1, reason: '', exitPlan: '', flags: [] }], log: [], lastCloseByCoin: {}, lastFullCloseByCoin: {} }) });
+  check('fix 7: a position with no symbol is kept, symbol blank',
+    tF7b.run('state.positions.length') === 1 && tF7b.run('state.positions[0].symbol') === '');
+
+  // (3) search race: a slow older search can never overwrite a newer one
+  const tF3 = buildContext(); const gF3 = tF3.getEl, runF3 = tF3.run;
+  let pepeResolve = null;
+  tF3.setFetch(async (url) => {
+    if (url.includes('/api/search')) {
+      if (url.includes('q=pepe')) return new Promise((res) => { pepeResolve = () => res({ ok: true, json: async () => ({ results: [{ id: 'pepe-token', name: 'Pepe Token', symbol: 'pepe', market_cap_rank: 50 }] }) }); });
+      return { ok: true, json: async () => ({ results: [{ id: 'gusd-token', name: 'Gusd Result', symbol: 'gusd', market_cap_rank: 60 }] }) };
+    }
+    if (url.includes('/api/markets')) return { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('bitcoin', 'Bitcoin', 'btc', 100, 0)] }) };
+    return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  });
+  await tick(); await runF3('loadMarkets()');
+  const pepePromise = runF3("runGlobalSearch('pepe')");
+  await runF3("runGlobalSearch('gusd')");
+  check('fix 3: the newer search renders its results',
+    gF3('search-results').innerHTML.includes('Gusd Result'));
+  pepeResolve(); await pepePromise; await tick();
+  check('fix 3: the delayed older search cannot replace them',
+    gF3('search-results').innerHTML.includes('Gusd Result') && !gF3('search-results').innerHTML.includes('Pepe Token'));
+  const pepe2 = runF3("runGlobalSearch('pepe')");
+  await runF3("runGlobalSearch('')");
+  pepeResolve(); await pepe2; await tick();
+  check('fix 3: clearing the box cannot be undone by an older search',
+    gF3('search-results').innerHTML === '' && gF3('search-results').classList.contains('hidden'));
+
+  // (4) sell percent: box, selection, and summary always agree
+  const tF4 = buildContext(); const gF4 = tF4.getEl, runF4 = tF4.run;
+  tF4.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('sellc', 'SellCoin', 'slc', 100, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runF4('loadMarkets()');
+  const submitF4 = () => gF4('trade-form')._handlers.submit({ preventDefault() {} });
+  runF4("openTradeModal('sellc')");
+  gF4('f-size').value = '1000';
+  await submitF4();
+  runF4(`closePosition('${runF4('state.positions[0].id')}')`);
+  check('fix 4: the sell box opens on 50% in the box too',
+    runF4('sellPct') === 50 && gF4('f-sell-pct').value === '50');
+  gF4('f-sell-pct').value = ''; gF4('f-sell-pct')._handlers.input();
+  check('fix 4: a blank box stays at the selected 50%',
+    runF4('sellPct') === 50 && gF4('f-sell-pct').value === '50');
+  gF4('f-sell-pct').value = '0'; gF4('f-sell-pct')._handlers.input();
+  check('fix 4: typing under 1 restores the selected percent',
+    runF4('sellPct') === 50 && gF4('f-sell-pct').value === '50');
+  gF4('f-sell-pct').value = '150'; gF4('f-sell-pct')._handlers.input();
+  check('fix 4: typing 150 puts 100 in the box and the summary agrees',
+    runF4('sellPct') === 100 && gF4('f-sell-pct').value === '100' &&
+    gF4('f-sell-summary').textContent.includes('whole position'));
+  await submitF4();
+  check('fix 4: confirm then sells the whole position',
+    runF4('state.positions.length') === 0);
+
+  // (8) the sell-box heading names the locked plan; the buy box keeps its own
+  check('fix 8: sell box heading reads "Exit plan (set at buy)"',
+    gF4('f-exit-heading').textContent === 'Exit plan (set at buy)');
+  runF4("openTradeModal('sellc')");
+  check('fix 8: buy box heading is the optional wording again',
+    gF4('f-exit-heading').textContent.includes('Exit plan (optional)'));
+
+  // (9) hung requests time out; last good data stays on screen
+  const tF9 = buildContext(); const gF9 = tF9.getEl, runF9 = tF9.run;
+  const hang = (url, opts) => new Promise((_, rej) => {
+    if (opts && opts.signal) {
+      if (opts.signal.aborted) return rej(new Error('aborted'));
+      opts.signal.addEventListener('abort', () => rej(new Error('aborted')));
+    }
+  });
+  let f9Mode = 'good';
+  tF9.setFetch(async (url, opts) => {
+    if (f9Mode === 'hang') return hang(url, opts);
+    if (url.includes('/api/markets')) return { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('stay', 'Stay', 'sty', 100, 0)] }) };
+    if (url.includes('/api/cooking')) return { ok: true, json: async () => ({ stubbed: false, quiet: false, source: 'test', fetchedAt: new Date().toISOString(), specials: [{ kind: 'coin', coinId: 'stay', name: 'The Stay Plate', sentence: 'Stay is trending.', freshness: 'On the grill' }] }) };
+    return { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) };
+  });
+  await tick(); await runF9('loadMarkets()'); await runF9('loadCooking()');
+  check('fix 9: baseline list and cooking render',
+    gF9('screener-body').innerHTML.includes('Stay') && gF9('cooking-list').innerHTML.includes('Stay Plate'));
+  runF9('REQUEST_TIMEOUT_MS = 60');
+  f9Mode = 'hang';
+  await runF9('loadMarkets()');
+  check('fix 9: a hung markets request times out and keeps the last good list',
+    runF9('markets.length') === 1 && runF9('marketsError') === true && gF9('screener-body').innerHTML.includes('Stay'));
+  await runF9('loadCooking()');
+  check('fix 9: a hung cooking request keeps the list already on screen',
+    gF9('cooking-list').innerHTML.includes('Stay Plate'));
 
   console.log(`\nAll ${passed} checks passed.`);
 })().catch((err) => { console.error(err.message || err); process.exit(1); });
