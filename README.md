@@ -5,7 +5,7 @@ Superteam, on Solana), **Trading & Financial Markets** track.
 
 Pick tokens from a live CoinGecko-powered screener and open paper positions
 with a paper balance. Positions can be trimmed as well as closed: sell
-25/50/75/100% from quick presets or type any percentage, take profit in
+25/50/75/100% from quick presets or type a whole percent from 1 to 100, take profit in
 pieces and let the rest run — every partial exit is logged and measured
 like any other trade, and the report tracks exit style (partial exits
 vs whole-bag exits on winning trades) now that selling in pieces is
@@ -43,7 +43,7 @@ own — but it is never required, and no flag ever depends on it.
 
 No real funds, no real trades — the discipline is the product.
 
-Above the screener sits a **What's Cooking** panel: the narratives people are
+At the bottom of the page, collapsed, sits a **What's Cooking** panel: the narratives people are
 searching for right now, each served as a "special" — a dish-style name, one
 plain descriptive sentence, and a freshness label. It describes attention,
 never direction: no buy calls, no predictions. See
@@ -61,8 +61,8 @@ never direction: no buy calls, no predictions. See
 Requirements: Node.js 18+ (no dependencies to install).
 
 ```bash
-git clone [TODO: repo URL]
-cd long-tail-entry
+git clone https://github.com/Loy1DA/uvutrades
+cd uvutrades
 cp .env.example .env      # optional — the app also runs keyless, see below
 npm start                 # -> http://localhost:3000
 ```
@@ -194,7 +194,7 @@ This entry was built entirely during the hackathon window (from 1 Dec):
   four aggregate patterns (the disposition effect, the tilt window,
   martingale escalation, the pace break) — none of which existed before
   1 Dec.
-- The **Habit Report**: a payoff card under the decision log that totals the
+- The **Habit Report**: a payoff card above the screener that totals the
   whole history — trades, win rate, realized P&L, habit flags by type, the
   payoff ratio (average win over average loss), turnover against the
   starting account, clean (flag-free) trades and the current clean-trade
