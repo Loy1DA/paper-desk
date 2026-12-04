@@ -22,8 +22,8 @@ const activeKey = () => (walletKey ? `${LS_KEY}.${walletKey}` : LS_KEY);
 const defaultState = () => ({
   cash: START_CASH,
   realized: 0,
-  positions: [],   // {id, coinId, symbol, name, qty, entryPrice, openedAt, reason, exitPlan, flags:[]}
-  log: [],         // {ts, type:'open'|'close', symbol, name, sizeUsd, price, reason, exitPlan, pnl, flags:[]}
+  positions: [],   // {id, coinId, symbol, name, qty, entryPrice, openedAt, reason, exitPlan, exitTarget, exitStop, flags:[]}
+  log: [],         // {ts, type:'open'|'close', symbol, name, sizeUsd, price, reason, exitPlan, exitTarget, exitStop, pnl, flags:[]}
                    // close entries also carry holdMs (close time - openedAt)
   lastCloseByCoin: {}, // coinId -> {ts, pnl} of the most recent close (any size) — revenge detection
   lastFullCloseByCoin: {}, // coinId -> {ts, pnl} of the most recent FULL exit — rapid re-entry arms only when you actually left
@@ -681,7 +681,7 @@ function csvCell(v) {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 function logToCsv() {
-  const head = ['timestamp', 'type', 'symbol', 'name', 'size_usd', 'price', 'pnl_usd', 'sell_pct', 'hold_seconds', 'plan_verdict', 'solana_slot_reading', 'wallet', 'reason', 'exit_plan', 'flags'];
+  const head = ['timestamp', 'type', 'symbol', 'name', 'size_usd', 'price', 'pnl_usd', 'sell_pct', 'hold_seconds', 'plan_verdict', 'solana_slot_reading', 'wallet', 'reason', 'exit_plan', 'target_pct', 'stop_pct', 'flags'];
   const rows = state.log.map((e) => [
     new Date(e.ts).toISOString(), e.type, e.symbol, e.name,
     e.sizeUsd, e.price, e.type === 'close' ? e.pnl : '',
@@ -689,7 +689,10 @@ function logToCsv() {
     e.type === 'close' && typeof e.holdMs === 'number' ? Math.round(e.holdMs / 1000) : '',
     e.type === 'close' ? (e.planVerdict || '') : '',
     e.slot ?? '', e.wallet || '',
-    e.reason, e.exitPlan, (e.flags || []).join(' | '),
+    e.reason, e.exitPlan,
+    e.exitTarget != null ? Number((e.exitTarget * 100).toFixed(4)) : '',
+    e.exitStop != null ? Number((e.exitStop * 100).toFixed(4)) : '',
+    (e.flags || []).join(' | '),
   ].map(csvCell).join(','));
   return [head.join(','), ...rows].join('\n') + '\n';
 }
@@ -1005,198 +1008,52 @@ function reasonCategory(reason) {
   return 'written';
 }
 
-// Exit-plan verdict, stamped on a close at submit time: parse the
-// position's stated exit plan for percentages (first positive = target,
-// first negative = stop) and judge the exit's P&L % against them.
-// Returns null when the plan carries no numbers — unmeasurable plans
-// are never judged. Reported, never scored.
-function planVerdictFor(exitPlan, pnlFrac, entryPrice) {
-  // The reader follows the WORDS around each number (audit round 3):
-  // - A percentage next to down/drop/stop/cut/loss is a stop even
-  //   without a minus sign ("Exit if down 10%").
-  // - A dollar amount is a price level only when the words say price
-  //   ("sell at $150", "target $120", "stop $90"); next to risk /
-  //   size / invest it's a dollar amount, not a price, and is ignored.
-  const candidates = [];
-  const re = /(\$)?\s*([+-]?\d+(?:\.\d+)?)\s*(%)?/g;
-  let text = String(exitPlan || '');
-  // Normalize spellings before the number scan. Do not change meaning
-  // of saved cases: only fold symbols and glued words into the forms
-  // the reader already understands.
-  text = text.replace(/@/g, ' at ');
-  text = text.replace(/=/g, ' at ');
-  text = text.replace(/\bpercent\b/gi, '%');
-  text = text.replace(/\bpercentage\b/gi, '%');
-  text = text.replace(/\bstoploss(?:es)?\b/gi, 'stop loss');
-  text = text.replace(/\bstopped\b/gi, 'stop');
-  text = text.replace(/\bstop-loss(?:es)?\b/gi, 'stop loss');
-  text = text.replace(/\btgt\b/gi, 'target');
-  text = text.replace(/\bpt\b/gi, 'target');
+// Exit plan = two numbers typed in the trade box: a target % (a gain)
+// and a stop % (a loss below entry). Stored as fractions: target
+// positive, stop negative — a stop typed as 10 or -10 is stored -0.10.
+// There is no sentence reader any more: free-text plans kept guessing
+// stop vs target from nearby words, and each new spelling broke it.
+function readExitNumbers() {
+  const tRaw = document.getElementById('f-exit-target').value.trim();
+  const sRaw = document.getElementById('f-exit-stop').value.trim();
+  const t = tRaw === '' ? null : Number(tRaw);
+  const st = sRaw === '' ? null : Number(sRaw);
+  if (t !== null && !(Number.isFinite(t) && t > 0)) return { error: 'Target must be a gain above 0% (e.g. 20), or left blank.' };
+  if (st !== null && !(Number.isFinite(st) && st !== 0 && Math.abs(st) <= 100)) return { error: 'Stop must be a loss between 0% and 100% below entry (e.g. 10), or left blank.' };
+  return {
+    target: t === null ? null : t / 100,
+    stop: st === null ? null : -Math.abs(st) / 100,
+  };
+}
 
-  let m;
-  let prevEnd = 0;
-  let prevLabelWords = []; // the words the PREVIOUS number's own label used (round 12)
-  while ((m = re.exec(text))) {
-    const ctxStart = prevEnd;
-    const ctx = text.slice(prevEnd, m.index).toLowerCase();
-    // "1/2" is a portion, not two levels. Leave the words before it
-    // attached to the next percentage.
-    const bare = !m[3] && !m[1];
-    const fracLeft = /\/\s*$/.test(text.slice(0, m.index));
-    const fracRight = /^\s*\//.test(text.slice(m.index + m[0].length));
-    if (bare && (fracLeft || fracRight)) {
-      continue;
-    }
-    prevEnd = re.lastIndex;
-    const value = parseFloat(m[2]);
-    if (isNaN(value)) continue;
-    if (m[3] === '%') {
-      // A percentage that names HOW MUCH of the bag to sell is a
-      // portion — never a target, never a stop (audit rounds 4–6).
-      // Decided from the words tied to THIS number, never from words
-      // earlier in the plan (round 8):
-      // Use the text between the previous number and this one, and
-      // everything after this one. A 32-character window can start
-      // inside a word ("stop" -> "p") and make the next number hear
-      // an earlier "loss".
-      const beforeTxt = ctx.toLowerCase();
-      const afterTxt = text.slice(re.lastIndex).toLowerCase();
-      // Shape 1: "cut the position by 10%" — the portion verb owns
-      // the shape, so it drops even under a "Stop loss:" heading.
-      if (/(sell|selling|sold|cut|cutting|trim|trimming|reduce|reduced)\s+(the\s+|my\s+|this\s+)?(position|bag|holding)\s+by\s*$/.test(beforeTxt)) { prevEnd = ctxStart; prevLabelWords = []; continue; }
-      // The nearest MEANINGFUL words on both sides — small glue
-      // words (at, by, of, the, if, it…) are skipped, so "stop loss
-      // at 10%" still hears "loss" (round 9).
-      const GLUE = ['at', 'by', 'of', 'the', 'a', 'an', 'it', 'if', 'is', 'to', 'for', 'on', 'in', 'my', 'this', 'most', 'and'];
-      const meaningful = (t) => (t.match(/[a-z]+/g) || []).filter((w) => !GLUE.includes(w));
-      // Before: this number's nearest meaningful word — minus the
-      // previous number's trailing label, which must not be reused:
-      // in "10% stop loss, 20% take profit," the "stop loss" belongs
-      // to the 10%, so the 20% hears nothing from it (round 12).
-      let bWords = meaningful(beforeTxt);
-      if (prevLabelWords.length && bWords.length >= prevLabelWords.length
-        && bWords.slice(bWords.length - prevLabelWords.length).join(' ') === prevLabelWords.join(' ')) {
-        bWords = bWords.slice(0, bWords.length - prevLabelWords.length);
-      }
-      let nearest = bWords.length ? bWords[bWords.length - 1] : '';
-      // "stop below 10%", "stop under 10%", "stop out at 10%": the
-      // connector sits closest to the number, but the stop word before
-      // it is the label. Do not let the connector hide that stop.
-      const CONNECTOR_BEFORE = ['below', 'under', 'out'];
-      if (CONNECTOR_BEFORE.includes(nearest)) {
-        for (let i = bWords.length - 2; i >= 0; i--) {
-          if (['stop', 'sl', 'loss', 'losses'].includes(bWords[i])) { nearest = bWords[i]; break; }
-          if (!CONNECTOR_BEFORE.includes(bWords[i])) break;
-        }
-      }
-      // After: the first meaningful word in the SAME clause (round
-      // 11 splits at comma/semicolon/slash), with its position, so
-      // two things can be checked: "take profit" as a pair, and the
-      // hand-off — a stop/target word directly followed by another
-      // percentage is that percentage's label, not this one's, when
-      // no punctuation separates them (round 12: "target 20% stop
-      // 10%" — the "stop" belongs to the 10%).
-      const seg = afterTxt.split(/[,;/]/)[0];
-      const segTokens = [];
-      { const wre = /[a-z]+/g; let wm; while ((wm = wre.exec(seg))) { if (!GLUE.includes(wm[0])) segTokens.push({ w: wm[0], end: wre.lastIndex }); } }
-      let afterWord = segTokens.length ? segTokens[0].w : '';
-      const STOP_AFTER = ['stop', 'loss', 'losses', 'drop', 'down', 'downside', 'below', 'sl'];
-      const TARGET_AFTER = ['target', 'profit', 'gain', 'up', 'upside', 'above', 'tp'];
-      // "take profit" after this number is a target, unless that pair
-      // is sitting in front of the NEXT percentage.
-      let takeProfit = segTokens.length >= 2 && segTokens[0].w === 'take' && segTokens[1].w === 'profit';
-      const PREFIX_LABELS = ['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'target', 'profit', 'up', 'rise', 'rises', 'gain', 'cut', 'cutting', 'sl', 'tp', 'sell', 'selling', 'sold', 'trim', 'trimming', 'exit', 'close', 'take', 'out', 'reduce'];
-      const PORTION_FILLERS = ['half', 'all', 'position', 'bag', 'holding'];
-      let prefixLabel = '';
-      for (let i = bWords.length - 1; i >= 0; i--) {
-        if (PORTION_FILLERS.includes(bWords[i])) continue;
-        prefixLabel = bWords[i];
-        break;
-      }
-      const portionOnlyBefore = bWords.length > 0 && bWords.every((w) => PORTION_FILLERS.includes(w));
-      const beforeIsLabel = PREFIX_LABELS.includes(prefixLabel) || portionOnlyBefore;
-      const followedByNextPercent = (end) => /^[\s|\-–—:=@]*(?:(?:at|by|of|the|a|an|and|is|below|under|out)\s+)*[$]?[+-]?[\d.]+\s*%/.test(seg.slice(end));
-      const labelEnd = (() => {
-        if (!segTokens.length) return -1;
-        // Two-word labels: "stop loss", "take profit".
-        if (segTokens.length >= 2 && segTokens[0].w === 'stop' && ['loss', 'losses'].includes(segTokens[1].w)) return segTokens[1].end;
-        if (takeProfit) return segTokens[1].end;
-        return segTokens[0].end;
-      })();
-      const afterIsNextNumbersLabel = labelEnd >= 0 && followedByNextPercent(labelEnd) && beforeIsLabel;
-      if (afterIsNextNumbersLabel) {
-        afterWord = '';
-        takeProfit = false;
-      }
-      // This number's label, remembered for the next one: the
-      // segment's words up to any hand-off word (a stop/target word
-      // directly followed by a percentage belongs to that one).
-      const labelWords = [];
-      const HANDOFF_STOPS = ['stop', 'loss', 'losses', 'sl', 'cut', 'bail', 'risk', 'trail', 'trailing'];
-      for (const t of segTokens) {
-        // A stop/target word in front of the next percentage belongs to
-        // that next percentage when this one already has its own label,
-        // even if "at" sits between the word and the percentage
-        // ("target 20% stop at 10%"). Do not remember it as this
-        // number's label, or the next number loses its stop.
-        // Suffix form "20% target stop at 10%": this number's own label
-        // is the word right after it. A later stop word before the next
-        // percentage belongs to that next percentage. Do not treat the
-        // suffix itself as handed off: "20% stop loss at 10%" stays as
-        // it is, because "stop loss" is one label.
-        const alreadyHasSuffix = labelWords.some((w) => ['target', 'profit', 'tp', 'gain', 'up', 'stop', 'loss', 'sl'].includes(w));
-        const laterDifferentStop = HANDOFF_STOPS.includes(t.w) && !(labelWords.length === 1 && labelWords[0] === 'stop' && ['loss', 'losses'].includes(t.w));
-        if ((STOP_AFTER.includes(t.w) || TARGET_AFTER.includes(t.w) || ['cut', 'bail', 'risk', 'trail', 'trailing'].includes(t.w)) && followedByNextPercent(t.end) && (beforeIsLabel || (alreadyHasSuffix && laterDifferentStop && !beforeIsLabel))) break;
-        if ((STOP_AFTER.includes(t.w) || TARGET_AFTER.includes(t.w)) && /^\s*[+-]?[\d.]+\s*%/.test(seg.slice(t.end))) break;
-        labelWords.push(t.w);
-      }
-      // "Sell 50% at 20%": a portion riding on a sell verb, with the
-      // real level following after "at" — drop the portion.
-      if ((['sell', 'selling', 'trim', 'trimming', 'cut', 'cutting', 'reduce', 'exit', 'close'].includes(nearest) || (nearest === 'out' && bWords.includes('scale'))) && /^\s*at\s+[+-]?[\d.]+\s*%/.test(afterTxt)) { prevEnd = ctxStart; prevLabelWords = []; continue; }
-      const namesPortion = /^\s*of (the\s+|my\s+|this\s+)?(position|bag|holding)\b/.test(afterTxt);
-      // The word AFTER the number beats the word before it (round
-      // 10): "stop at 20% profit" is a target — and the pair "take
-      // profit" after a number is a target too (round 12). Before-
-      // words decide when the after-side is silent, with the
-      // downside verbs (fall/dip/drawdown…) counting as stops.
-      // "cut 20%, stop 10%": a comma hides the following "stop" from
-      // this number's clause, but that stop still belongs to the next
-      // percentage. Do not also read "cut" as this number's stop.
-      const laterStopLabel = /(?:^|[,;/]|\band\b)\s*(?:then\s+)?(?:stop(?:\s+loss(?:es)?)?|sl)\b\s*(?:at\s+)?[$]?[+-]?[\d.]+\s*%/.test(afterTxt)
-        || (afterIsNextNumbersLabel && ['stop', 'sl'].includes(segTokens[0] && segTokens[0].w));
-      let cls = '';
+function fmtPlanPct(frac) {
+  return `${Number((Math.abs(frac) * 100).toFixed(4))}%`;
+}
 
-      if (takeProfit) cls = 'target';
-      else if (STOP_AFTER.includes(afterWord)) cls = 'stop';
-      else if (TARGET_AFTER.includes(afterWord)) cls = 'target';
-      else if (['down', 'drop', 'drops', 'stop', 'loss', 'losses', 'lose', 'fall', 'falls', 'falling', 'dip', 'dips', 'drawdown', 'sl', 'bail', 'trail', 'trailing'].includes(nearest)
-        || (nearest === 'cut' && !namesPortion && !laterStopLabel)) cls = 'stop';
-      else if (['target', 'profit', 'up', 'rise', 'rises', 'gain', 'tp'].includes(nearest)) cls = 'target';
-      prevLabelWords = labelWords;
-      // "N% of the position" is a portion UNLESS a stop or target
-      // word governs it — "10% of the position" drops, "down 10% of
-      // the position" keeps its stop.
-      if (namesPortion && !cls) { prevEnd = ctxStart; continue; }
-      let frac = value / 100;
-      if (frac > 0 && cls === 'stop') frac = -frac;
-      candidates.push(frac);
-    } else if (m[1] === '$' && entryPrice > 0) {
-      prevLabelWords = [];
-      if (/(risk|size|invest|bet|stake|worth)/.test(ctx)) continue;
-      if (!/(sell|target|stop|price|cut|exit|above|below|\bat\b|tp|sl)/.test(ctx)) continue;
-      candidates.push(value / entryPrice - 1);
-    }
-  }
-  if (!candidates.length) return null;
-  const target = candidates.find((n) => n > 0);
-  const stop = candidates.find((n) => n < 0);
-  const TOL = 0.005; // half a percent of slack, as before
-  if (stop !== undefined && pnlFrac < stop - TOL) return 'through stop';
-  if (target !== undefined && pnlFrac > target + TOL) return 'past target';
+// The readable form shown in the log, CSV, and report: "target 20%, stop 10%".
+function exitPlanText(target, stop) {
+  const parts = [];
+  if (target != null) parts.push(`target ${fmtPlanPct(target)}`);
+  if (stop != null) parts.push(`stop ${fmtPlanPct(stop)}`);
+  return parts.join(', ');
+}
+
+// Exit-plan verdict, stamped on a close at submit time, from the two
+// stored numbers only. Returns null when neither number was entered —
+// unmeasurable plans are never judged. Reported, never scored.
+// Boundaries are unchanged from the old reader: half a percent of
+// slack, exclusive — a -10% exit on a 10% stop is "on plan"; it is
+// "through stop" only past -10.5%. Same for the target.
+function planVerdictFor(target, stop, pnlFrac) {
+  const hasT = target != null && Number.isFinite(target);
+  const hasS = stop != null && Number.isFinite(stop);
+  if (!hasT && !hasS) return null;
+  const TOL = 0.005;
+  if (hasS && pnlFrac < stop - TOL) return 'through stop';
+  if (hasT && pnlFrac > target + TOL) return 'past target';
   // A losing exit with NO stop in the plan is not "on plan" — the plan
-  // never said how much loss was acceptable (audit catch, 2026-12-03:
-  // a target-only plan stamped every loss on plan).
-  if (pnlFrac < 0 && stop === undefined) return 'unstopped loss';
+  // never said how much loss was acceptable.
+  if (pnlFrac < 0 && !hasS) return 'unstopped loss';
   return 'on plan';
 }
 
@@ -1582,6 +1439,7 @@ function openTradeModal(coinId) {
   document.getElementById('trade-submit').textContent = 'Confirm paper buy';
   document.getElementById('f-size-wrap').style.display = '';
   document.getElementById('f-sell-wrap').classList.add('hidden');
+  showLegacyPlan('');
   updateSizeHint();
   // Surface habit flags BEFORE the trade can be confirmed — that's the point.
   showModalFlags(computeOpenFlags(coin, Date.now()));
@@ -1658,6 +1516,17 @@ function sellBlockReason(p) {
   return a.ok ? null : a.reason;
 }
 
+// A record from before the number boxes: written text, no numbers.
+function isLegacyPlan(rec) {
+  return !!(rec && String(rec.exitPlan || '').trim() && rec.exitTarget == null && rec.exitStop == null);
+}
+function showLegacyPlan(text) {
+  const el = document.getElementById('f-exit-legacy');
+  if (!el) return;
+  el.textContent = text ? `Written plan from before the number boxes: "${text}" — kept in the log as written, not graded.` : '';
+  el.classList.toggle('hidden', !text);
+}
+
 function closePosition(positionId) {
   const p = state.positions.find((x) => x.id === positionId);
   if (!p) return;
@@ -1681,7 +1550,12 @@ function closePosition(positionId) {
   // "Exit plan: —" while the report judged the exit against the plan —
   // the two disagreed). Editable here; the log entry and the verdict
   // both read this same field, so they can't disagree again.
-  form.querySelector('#f-exit').value = p.exitPlan || '';
+  // The two numbers travel the same way; a blank box means none stated.
+  // A position opened before the number boxes may carry only a written
+  // plan: it is shown as written and never graded by guessing.
+  form.querySelector('#f-exit-target').value = p.exitTarget != null ? String(Number((p.exitTarget * 100).toFixed(4))) : '';
+  form.querySelector('#f-exit-stop').value = p.exitStop != null ? String(Number((Math.abs(p.exitStop) * 100).toFixed(4))) : '';
+  showLegacyPlan(isLegacyPlan(p) ? p.exitPlan : '');
   clearChip();
   updateSizeHint();
   updateSellFlags();
@@ -1714,7 +1588,11 @@ async function runConfirm() {
   // The reason is optional: typed text wins, then the selected chip,
   // then an honest empty string. Habits are measured from behavior.
   const reason = document.getElementById('f-reason').value.trim() || selectedChip;
-  const exitPlan = document.getElementById('f-exit').value.trim();
+  const exitNums = readExitNumbers();
+  if (exitNums.error) { alert(exitNums.error); return; }
+  const exitTarget = exitNums.target;
+  const exitStop = exitNums.stop;
+  let exitPlan = exitPlanText(exitTarget, exitStop);
   const now = Date.now();
   // Coin, size, and sell percentage are read BEFORE the slot wait.
   // Cancel, Escape, an outside click, or opening another box bumps
@@ -1770,13 +1648,13 @@ async function runConfirm() {
     } else {
       state.positions.push({
         id: 'pos_' + now.toString(36) + Math.floor(Math.random() * 1e6).toString(36), coinId: coin.id, symbol: coin.symbol, name: coin.name,
-        qty, entryPrice: coin.current_price, openedAt: now, reason, exitPlan, flags,
+        qty, entryPrice: coin.current_price, openedAt: now, reason, exitPlan, exitTarget, exitStop, flags,
         weekHigh, weekLow, lastPrice: coin.current_price, lastPriceAt: now,
         lots: [{ ts: now, qty, price: coin.current_price }],
       });
     }
     state.cash -= sizeUsd;
-    state.log.push({ ts: now, type: 'open', symbol: coin.symbol, name: coin.name, sizeUsd, price: coin.current_price, reason, exitPlan, flags, slot: slotAtConfirm, slotCached, wallet: walletKey });
+    state.log.push({ ts: now, type: 'open', symbol: coin.symbol, name: coin.name, sizeUsd, price: coin.current_price, reason, exitPlan, exitTarget, exitStop, flags, slot: slotAtConfirm, slotCached, wallet: walletKey });
   } else {
     const p = state.positions.find((x) => x.id === boxId);
     if (!p) return;
@@ -1801,7 +1679,10 @@ async function runConfirm() {
     }
     // Judged against the plan as shown in the sell box (the field the
     // log entry below also carries) — one source, no disagreement.
-    const planVerdict = planVerdictFor(exitPlan, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0, p.entryPrice);
+    // Old positions with only a written plan: if no number is typed,
+    // the close carries the written text as recorded and no verdict.
+    if (exitTarget == null && exitStop == null && isLegacyPlan(p)) exitPlan = String(p.exitPlan).trim();
+    const planVerdict = planVerdictFor(exitTarget, exitStop, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0);
     // Hold time comes from the LOTS this sale actually consumed,
     // first-in first-out, quantity-weighted: a quick exit after a
     // later add reads as quick when most of what sold was bought
@@ -1819,7 +1700,7 @@ async function runConfirm() {
       if (lot.qty <= 1e-12) p.lots.shift();
     }
     const holdMs = sellQty > 0 ? weightedHold / sellQty : now - p.openedAt;
-    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, pnl, holdMs, flags: closeFlags, planVerdict, sellPct: pctSold, openReasonCat: reasonCategory(p.reason), slot: slotAtConfirm, slotCached, wallet: walletKey });
+    state.log.push({ ts: now, type: 'close', symbol: p.symbol, name: p.name, sizeUsd: proceeds, price: priceNow, reason, exitPlan, exitTarget, exitStop, pnl, holdMs, flags: closeFlags, planVerdict, sellPct: pctSold, openReasonCat: reasonCategory(p.reason), slot: slotAtConfirm, slotCached, wallet: walletKey });
     if (pctSold >= 100) {
       state.positions = state.positions.filter((x) => x.id !== p.id);
     } else {
