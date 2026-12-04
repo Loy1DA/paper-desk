@@ -1565,15 +1565,20 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
     runF1("isStablecoin({ id: 'mgusd', symbol: 'whatever' })") === true &&
     runF1("isStablecoin({ id: 'some-other-token', symbol: 'mgusd' })") === false);
 
-  // (5) prices under $1: at least 6 decimals, more only when needed
-  check('fix 5: fmtPrice gives sub-$1 prices at least 6 honest decimals',
+  // (5) prices under $1: at least 6 decimals AND 2 significant digits,
+  // judged on the drawn (toLocaleString) text
+  check('fix 5: fmtPrice gives sub-$1 prices at least 6 decimals and 2 significant digits',
+    runF1('fmtPrice(0.00000000024)') === '$0.00000000024' &&
+    runF1('fmtPrice(0.00000347)') === '$0.0000035' &&
     runF1('fmtPrice(0.056)') === '$0.056000' &&
     runF1('fmtPrice(0.85)') === '$0.850000' &&
+    runF1('fmtPrice(0.9985)') === '$0.998500' &&
     runF1('fmtPrice(0.999)') === '$0.999000' &&
     runF1('fmtPrice(0.9999999)') === '$0.9999999' &&
-    runF1('fmtPrice(0.0000004)') === '$0.0000004' &&
+    runF1('fmtPrice(0.99999995)') === '$0.99999995' &&
+    runF1('fmtPrice(0.0000004)') === '$0.00000040' &&
     runF1('fmtPrice(0.0000123)') === '$0.000012' &&
-    runF1('fmtPrice(0)') === '$0.000000' &&
+    runF1('fmtPrice(0)') === '$0.00' &&
     runF1('fmtPrice(-5)') === '—' &&
     runF1('fmtPrice(100)') === '$100.00');
 
@@ -1649,6 +1654,14 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   check('fix 4: confirm at 150 writes nothing',
     runF4('state.positions.length') === 1 && runF4('state.cash') === cashF4 &&
     runF4("state.log.filter(e => e.type === 'close').length") === 0);
+  gF4('f-sell-pct').value = '99.5'; gF4('f-sell-pct')._handlers.input();
+  check('fix 4: 99.5 is not rounded up — no whole-position claim, no claim at all',
+    !gF4('f-sell-summary').textContent.includes('whole position') &&
+    !gF4('f-sell-summary').textContent.includes('Selling'));
+  await submitF4();
+  check('fix 4: confirm at 99.5 writes nothing',
+    runF4('state.positions.length') === 1 && runF4('state.cash') === cashF4 &&
+    runF4("state.log.filter(e => e.type === 'close').length") === 0);
   gF4('f-sell-pct').value = '30'; gF4('f-sell-pct')._handlers.input();
   check('fix 4: typing 30 selects 30% and the summary agrees',
     runF4('sellPct') === 30 && gF4('f-sell-summary').textContent.includes('Selling 30%'));
@@ -1670,6 +1683,36 @@ const coinS = (id, name, symbol, price, chg, spark) => ({
   runF4("openTradeModal('sellc')");
   check('fix 8: buy box heading is the optional wording again',
     gF4('f-exit-heading').textContent.includes('Exit plan (optional)'));
+
+  // (3, second list) a leftover position worth under $1: the hidden
+  // size field rounds its cost to 0 — the sell box disables the field
+  // so the browser's required/min validation cannot silently block
+  // the sale; the buy box enables it again.
+  const tF3b = buildContext(); const gF3b = tF3b.getEl, runF3b = tF3b.run;
+  tF3b.setFetch(async (url) => url.includes('/api/markets')
+    ? { ok: true, json: async () => ({ stubbed: false, source: 'test', fetchedAt: new Date().toISOString(), markets: [coin('doge-x', 'Dogecoin', 'doge', 1, 0)] }) }
+    : { ok: true, json: async () => ({ stubbed: false, quiet: true, source: 'test', fetchedAt: new Date().toISOString(), specials: [] }) });
+  await tick(); await runF3b('loadMarkets()');
+  const submitF3b = () => gF3b('trade-form')._handlers.submit({ preventDefault() {} });
+  runF3b("openTradeModal('doge-x')");
+  check('fix 3b: the buy box has the size field enabled',
+    gF3b('f-size').disabled === false);
+  gF3b('f-size').value = '1';
+  await submitF3b();
+  runF3b(`closePosition('${runF3b('state.positions[0].id')}')`);
+  check('fix 3b: the sell box disables the hidden size field',
+    gF3b('f-size').disabled === true);
+  gF3b('f-sell-pct').value = '75'; gF3b('f-sell-pct')._handlers.input();
+  await submitF3b();
+  check('fix 3b: the 75% sale leaves a quarter of the position',
+    runF3b('state.positions.length') === 1 && Math.abs(runF3b('state.positions[0].qty') - 0.25) < 1e-9);
+  runF3b(`closePosition('${runF3b('state.positions[0].id')}')`);
+  check('fix 3b: the leftover rounds its hidden cost to 0 and the field stays disabled',
+    String(gF3b('f-size').value) === '0' && gF3b('f-size').disabled === true);
+  gF3b('f-sell-pct').value = '100'; gF3b('f-sell-pct')._handlers.input();
+  await submitF3b();
+  check('fix 3b: confirm on 100% sells the sub-$1 leftover',
+    runF3b('state.positions.length') === 0);
 
   // (9) hung requests time out; last good data stays on screen
   const tF9 = buildContext(); const gF9 = tF9.getEl, runF9 = tF9.run;
