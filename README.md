@@ -50,10 +50,11 @@ never direction: no buy calls, no predictions. See
 [What's Cooking — how freshness is decided](#whats-cooking--how-freshness-is-decided).
 
 - **Live demo:** https://paper-desk-tc1w.onrender.com/
-- **Demo video (≤3 min):** [TODO: add YouTube / Loom / X link]
+- **Demo video (≤3 min):** https://www.youtube.com/watch?v=AAoIg2LChG8
 
-![TODO: screenshot 1 — screener](docs/screenshot-screener.png)
-![TODO: screenshot 2 — decision-log trade modal](docs/screenshot-trade-modal.png)
+![The screener — top 100 tokens with 7-day sparklines](docs/screener-top.png)
+![The Habit Report — score, flags, and plan fidelity](docs/habit-report.png)
+![The trade box catching a revenge trade and a sizing-up before confirm](docs/trade-flags.png)
 
 ## Setup
 
