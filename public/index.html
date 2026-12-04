@@ -169,12 +169,13 @@
       <p class="muted small" style="margin:0 0 .3rem">Exit plan (optional) — where do you take profit / cut the loss?</p>
       <div style="display:flex;gap:.6rem">
         <label style="flex:1;min-width:0">Target (%)
-          <input id="f-exit-target" type="number" step="any" inputmode="decimal" placeholder="e.g. 20">
+          <input id="f-exit-target" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 20">
         </label>
         <label style="flex:1;min-width:0">Stop (%)
-          <input id="f-exit-stop" type="number" step="any" inputmode="decimal" placeholder="e.g. 10">
+          <input id="f-exit-stop" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 10">
         </label>
       </div>
+      <p id="f-exit-lock" class="muted small hidden" style="margin:-.35rem 0 .7rem">Locked — this is the plan set when the position was opened. A sale is judged against it.</p>
       <p id="f-exit-legacy" class="muted small hidden" style="margin:-.35rem 0 .7rem"></p>
       <div id="modal-flags" class="banner banner-flag hidden"></div>
       <div class="modal-actions">

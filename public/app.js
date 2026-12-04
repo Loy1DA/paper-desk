@@ -1013,9 +1013,17 @@ function reasonCategory(reason) {
 // positive, stop negative — a stop typed as 10 or -10 is stored -0.10.
 // There is no sentence reader any more: free-text plans kept guessing
 // stop vs target from nearby words, and each new spelling broke it.
+// The boxes are text inputs so the raw typed text is checked: a "$150"
+// must be refused, not silently turned into a +150% target. Only a
+// plain number is accepted: digits, one decimal point, and for the
+// stop an optional leading minus. Used on a BUY only — a sell reads the
+// numbers stored on the position (see runConfirm).
+const EXIT_PCT_MSG = 'Target and stop are percents, not dollar prices. Enter 20 for 20%.';
 function readExitNumbers() {
   const tRaw = document.getElementById('f-exit-target').value.trim();
   const sRaw = document.getElementById('f-exit-stop').value.trim();
+  if (tRaw !== '' && !/^(\d+\.?\d*|\.\d+)$/.test(tRaw)) return { error: EXIT_PCT_MSG };
+  if (sRaw !== '' && !/^-?(\d+\.?\d*|\.\d+)$/.test(sRaw)) return { error: EXIT_PCT_MSG };
   const t = tRaw === '' ? null : Number(tRaw);
   const st = sRaw === '' ? null : Number(sRaw);
   if (t !== null && !(Number.isFinite(t) && t > 0)) return { error: 'Target must be a gain above 0% (e.g. 20), or left blank.' };
@@ -1439,6 +1447,7 @@ function openTradeModal(coinId) {
   document.getElementById('trade-submit').textContent = 'Confirm paper buy';
   document.getElementById('f-size-wrap').style.display = '';
   document.getElementById('f-sell-wrap').classList.add('hidden');
+  setExitLock(false);
   showLegacyPlan('');
   updateSizeHint();
   // Surface habit flags BEFORE the trade can be confirmed — that's the point.
@@ -1516,6 +1525,17 @@ function sellBlockReason(p) {
   return a.ok ? null : a.reason;
 }
 
+// Lock (sell) or unlock (buy) the two plan boxes.
+function setExitLock(locked) {
+  ['f-exit-target', 'f-exit-stop'].forEach((id) => {
+    const el = document.getElementById(id);
+    el.readOnly = locked;
+    el.setAttribute('aria-readonly', locked ? 'true' : 'false');
+  });
+  const note = document.getElementById('f-exit-lock');
+  if (note) note.classList.toggle('hidden', !locked);
+}
+
 // A record from before the number boxes: written text, no numbers.
 function isLegacyPlan(rec) {
   return !!(rec && String(rec.exitPlan || '').trim() && rec.exitTarget == null && rec.exitStop == null);
@@ -1548,13 +1568,16 @@ function closePosition(positionId) {
   // The exit plan travels with the position into the sell box (audit
   // catch, 2026-12-03: the sell box used to wipe it, so the log showed
   // "Exit plan: —" while the report judged the exit against the plan —
-  // the two disagreed). Editable here; the log entry and the verdict
-  // both read this same field, so they can't disagree again.
-  // The two numbers travel the same way; a blank box means none stated.
+  // the two disagreed). The two numbers travel the same way, but LOCKED:
+  // the plan stated on the open is what the sale is judged against, and
+  // a plan cannot be added or changed at the moment of sale. The boxes
+  // are read-only here, and runConfirm ignores them anyway and reads the
+  // numbers stored on the position. A blank box means none stated.
   // A position opened before the number boxes may carry only a written
   // plan: it is shown as written and never graded by guessing.
   form.querySelector('#f-exit-target').value = p.exitTarget != null ? String(Number((p.exitTarget * 100).toFixed(4))) : '';
   form.querySelector('#f-exit-stop').value = p.exitStop != null ? String(Number((Math.abs(p.exitStop) * 100).toFixed(4))) : '';
+  setExitLock(true);
   showLegacyPlan(isLegacyPlan(p) ? p.exitPlan : '');
   clearChip();
   updateSizeHint();
@@ -1588,10 +1611,23 @@ async function runConfirm() {
   // The reason is optional: typed text wins, then the selected chip,
   // then an honest empty string. Habits are measured from behavior.
   const reason = document.getElementById('f-reason').value.trim() || selectedChip;
-  const exitNums = readExitNumbers();
-  if (exitNums.error) { alert(exitNums.error); return; }
-  const exitTarget = exitNums.target;
-  const exitStop = exitNums.stop;
+  // Buy: the plan comes from the two boxes (refused if not plain
+  // percents). Sell: the boxes are ignored — the plan is the one stored
+  // on the position, so no edit to the page can change the verdict.
+  let exitTarget = null;
+  let exitStop = null;
+  if (side === 'open') {
+    const exitNums = readExitNumbers();
+    if (exitNums.error) { alert(exitNums.error); return; }
+    exitTarget = exitNums.target;
+    exitStop = exitNums.stop;
+  } else {
+    const held = state.positions.find((x) => x.id === document.getElementById('f-coin-id').value);
+    if (held) {
+      exitTarget = held.exitTarget != null && Number.isFinite(held.exitTarget) ? held.exitTarget : null;
+      exitStop = held.exitStop != null && Number.isFinite(held.exitStop) ? held.exitStop : null;
+    }
+  }
   let exitPlan = exitPlanText(exitTarget, exitStop);
   const now = Date.now();
   // Coin, size, and sell percentage are read BEFORE the slot wait.
@@ -1677,10 +1713,10 @@ async function runConfirm() {
       // left the position.
       state.lastFullCloseByCoin[p.coinId] = { ts: now, pnl };
     }
-    // Judged against the plan as shown in the sell box (the field the
-    // log entry below also carries) — one source, no disagreement.
-    // Old positions with only a written plan: if no number is typed,
-    // the close carries the written text as recorded and no verdict.
+    // Judged against the plan stored on the position (the same numbers
+    // the log entry below carries) — one source, no disagreement.
+    // Old positions with only a written plan: the close carries the
+    // written text as recorded and gets no verdict.
     if (exitTarget == null && exitStop == null && isLegacyPlan(p)) exitPlan = String(p.exitPlan).trim();
     const planVerdict = planVerdictFor(exitTarget, exitStop, p.entryPrice ? pnl / (sellQty * p.entryPrice) : 0);
     // Hold time comes from the LOTS this sale actually consumed,

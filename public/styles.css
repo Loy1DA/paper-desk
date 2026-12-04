@@ -96,3 +96,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 /* What's Cooking: a collapsed panel under the decision log */
 .cooking-details summary { cursor: pointer; font-size: 1.05rem; padding: 0.15rem 0; }
 .cooking-details[open] summary { margin-bottom: 0.5rem; }
+
+/* Exit plan boxes are locked (read-only) in the sell box */
+.modal-card input[readonly] { opacity: .7; cursor: not-allowed; border-style: dashed; }
