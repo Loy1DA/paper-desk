@@ -216,7 +216,7 @@ function computeOpenFlags(coin, now, sizeUsd) {
     const high = Math.max(...spark);
     flags.push(`⚑ Bought the top — this token is at ${(coin.current_price / high * 100).toFixed(1)}% of its 7-day high (${fmtPrice(high)}). The move already happened without you; what makes it continue?`);
   }
-  const underwater = state.positions.find((p) => p.coinId === coin.id && coin.current_price < p.entryPrice);
+  const underwater = state.positions.find((p) => p.coinId === coin.id && p.entryPrice > 0 && coin.current_price < p.entryPrice * (1 - 1e-12));
   if (underwater) {
     const pctUnder = ((underwater.entryPrice - coin.current_price) / underwater.entryPrice) * 100;
     let underDp = 1;
