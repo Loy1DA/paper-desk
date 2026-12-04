@@ -31,6 +31,18 @@ const defaultState = () => ({
   lastTradeAt: 0,
 });
 
+// What load() found in storage for the active account (fix 43). A
+// hand-edited or broken save is never rewritten by the page on its
+// own: the original text stays in localStorage until the user trades
+// (only when the trade can keep every damaged record) or resets.
+//   raw            the exact saved text (null = nothing saved)
+//   damaged        anything in the save failed the checks in load()
+//   unreadable     the text is not JSON, or not a plain object
+//   cashUnreadable saved cash is missing or not a finite number
+//   shapeBroken    positions or log is present but not an array
+//   base           the parsed object as saved (for a keep-everything write)
+//   heldPositions / heldLog  damaged records, with their saved index
+let saveStatus = { raw: null, damaged: false, unreadable: false, cashUnreadable: false, shapeBroken: false, base: null, heldPositions: [], heldLog: [] };
 let state = load();
 let markets = [];
 // The price book: one entry per coin id, written by EVERY successful
@@ -74,42 +86,125 @@ let marketsStubbed = false;
 let marketsError = false;   // last load failed outright (vs. succeeded with zero rows)
 let marketsLoading = false; // in-flight guard for the auto-refresh timer
 
-function load() {
-  try {
-    const raw = localStorage.getItem(activeKey());
-    if (raw) {
-      const s = { ...defaultState(), ...JSON.parse(raw) };
-      // Readable data with the wrong shape must not throw either: a
-      // non-array positions/log becomes an empty one, and a position
-      // with no symbol is kept, with the symbol treated as blank.
-      if (!Array.isArray(s.positions)) s.positions = [];
-      if (!Array.isArray(s.log)) s.log = [];
-      // Entries that are null or not plain objects are dropped (only
-      // those); kept entries get blank/zero stand-ins for missing
-      // fields so render never throws. Cash is left as saved.
-      const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-      s.positions = s.positions.filter(isObj);
-      for (const p of s.positions) {
-        if (typeof p.symbol !== 'string') p.symbol = p.symbol == null ? '' : String(p.symbol);
-        if (typeof p.qty !== 'number' || !isFinite(p.qty)) p.qty = 0;
-        if (typeof p.entryPrice !== 'number' || !isFinite(p.entryPrice)) p.entryPrice = 0;
-      }
-      s.log = s.log.filter(isObj);
-      for (const e of s.log) {
-        if (typeof e.symbol !== 'string') e.symbol = e.symbol == null ? '' : String(e.symbol);
-        if (e.flags != null && !Array.isArray(e.flags)) e.flags = [];
-        if (Array.isArray(e.flags)) e.flags = e.flags.filter((f) => typeof f === 'string');
-      }
-      if (!isObj(s.lastCloseByCoin)) s.lastCloseByCoin = {};
-      if (!isObj(s.lastFullCloseByCoin)) s.lastFullCloseByCoin = {};
-      return s;
-    }
-  } catch { /* corrupted storage -> fresh account */ }
-  return defaultState();
+// Function declarations (hoisted): load() runs at the top of the file.
+function isPlainObj(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
+function isPositiveNum(n) { return typeof n === 'number' && Number.isFinite(n) && n > 0; }
+// A position counts only with a real quantity and a real entry price.
+function isValidPosition(p) { return isPlainObj(p) && isPositiveNum(p.qty) && isPositiveNum(p.entryPrice); }
+// A log entry counts only as an open/close with a timestamp Date can draw.
+function isValidLogEntry(e) {
+  return isPlainObj(e) && (e.type === 'open' || e.type === 'close') &&
+    typeof e.ts === 'number' && Number.isFinite(e.ts) && !Number.isNaN(new Date(e.ts).getTime());
 }
-function save() {
-  try { localStorage.setItem(activeKey(), JSON.stringify(state)); }
-  catch { /* storage full/blocked (e.g. private mode) — the session still works in memory */ }
+
+function load() {
+  const status = { raw: null, damaged: false, unreadable: false, cashUnreadable: false, shapeBroken: false, base: null, heldPositions: [], heldLog: [] };
+  saveStatus = status;
+  let raw = null;
+  try { raw = localStorage.getItem(activeKey()); } catch { /* storage unavailable -> fresh in-memory account */ }
+  status.raw = raw;
+  if (raw === null) return defaultState();
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { parsed = undefined; }
+  if (!isPlainObj(parsed)) {
+    // Unreadable: shown as unreadable, never replaced with a fresh
+    // $10,000 account in storage, and no trade can write over it.
+    status.damaged = true;
+    status.unreadable = true;
+    const s = defaultState();
+    s.cash = NaN;
+    s.realized = NaN;
+    return s;
+  }
+  status.base = parsed;
+  // Work on a copy: the saved object itself is never coerced.
+  const s = { ...defaultState(), ...JSON.parse(raw) };
+  if (!('cash' in parsed) || typeof s.cash !== 'number' || !Number.isFinite(s.cash)) {
+    status.damaged = true;
+    status.cashUnreadable = true;
+    s.cash = NaN; // never $10,000, never a number a trade can spend
+  }
+  if (!Array.isArray(s.positions)) {
+    if (s.positions != null || 'positions' in parsed) { status.damaged = true; status.shapeBroken = true; }
+    s.positions = [];
+  }
+  if (!Array.isArray(s.log)) {
+    if (s.log != null || 'log' in parsed) { status.damaged = true; status.shapeBroken = true; }
+    s.log = [];
+  }
+  // Damaged records are held back: not shown, not counted in equity or
+  // the habit report, not turned into trades — and kept in the save.
+  const positions = [];
+  s.positions.forEach((p, i) => {
+    if (isValidPosition(p)) positions.push(p);
+    else { status.damaged = true; status.heldPositions.push({ at: i, value: p }); }
+  });
+  s.positions = positions;
+  for (const p of s.positions) {
+    if (typeof p.symbol !== 'string') p.symbol = p.symbol == null ? '' : String(p.symbol);
+  }
+  const log = [];
+  s.log.forEach((e, i) => {
+    if (isValidLogEntry(e)) log.push(e);
+    else { status.damaged = true; status.heldLog.push({ at: i, value: e }); }
+  });
+  s.log = log;
+  for (const e of s.log) {
+    if (typeof e.symbol !== 'string') e.symbol = e.symbol == null ? '' : String(e.symbol);
+    if (e.flags != null && !Array.isArray(e.flags)) e.flags = [];
+    if (Array.isArray(e.flags)) e.flags = e.flags.filter((f) => typeof f === 'string');
+  }
+  if (!isPlainObj(s.lastCloseByCoin)) s.lastCloseByCoin = {};
+  if (!isPlainObj(s.lastFullCloseByCoin)) s.lastFullCloseByCoin = {};
+  return s;
+}
+
+// Why a trade cannot be written on this saved account right now, or ''.
+function saveTradeBlockReason() {
+  if (saveStatus.unreadable) return 'Saved account cannot be read. Buys and sells are paused so the saved account in this browser is not written over. Reset paper account starts a fresh $10,000 account.';
+  if (saveStatus.cashUnreadable || typeof state.cash !== 'number' || !Number.isFinite(state.cash)) return 'Saved cash cannot be read. Buys and sells are paused so that cash is not changed or written over. Reset paper account starts a fresh $10,000 account.';
+  if (saveStatus.shapeBroken) return 'The saved positions or decision log cannot be read as a list. Buys and sells are paused so the saved account is not written over. Reset paper account starts a fresh $10,000 account.';
+  return '';
+}
+
+// Put held-back records back at their saved index, around the live ones.
+function mergeHeld(live, held) {
+  const out = live.slice();
+  for (const h of held) out.splice(Math.min(h.at, out.length), 0, h.value);
+  return out;
+}
+
+// save()          automatic saves (price refresh, wallet switch): a
+//                 damaged save is left exactly as saved.
+// save('trade')   a confirmed trade: writes only if every damaged
+//                 record can be kept as saved; the caller checks
+//                 saveTradeBlockReason() before it changes anything.
+// save('reset')   the user confirmed Reset: storage is replaced.
+function save(reason) {
+  if (reason === 'reset') {
+    saveStatus = { raw: null, damaged: false, unreadable: false, cashUnreadable: false, shapeBroken: false, base: null, heldPositions: [], heldLog: [] };
+  } else if (saveStatus.damaged) {
+    if (reason !== 'trade' || saveTradeBlockReason()) return;
+    const out = { ...saveStatus.base, ...state };
+    out.positions = mergeHeld(state.positions, saveStatus.heldPositions);
+    out.log = mergeHeld(state.log, saveStatus.heldLog);
+    const text = JSON.stringify(out);
+    try { localStorage.setItem(activeKey(), text); saveStatus.raw = text; saveStatus.base = JSON.parse(text); }
+    catch { /* storage full/blocked — the session still works in memory */ }
+    return;
+  }
+  try {
+    const text = JSON.stringify(state);
+    localStorage.setItem(activeKey(), text);
+    saveStatus.raw = text;
+  } catch { /* storage full/blocked (e.g. private mode) — the session still works in memory */ }
+}
+
+// Cash as the page should say it: a number, or that it cannot be read.
+function cashText() {
+  if (saveStatus.unreadable) return 'Saved account cannot be read.';
+  if (typeof state.cash !== 'number' || !Number.isFinite(state.cash)) return 'Saved cash cannot be read.';
+  return fmtUsd(state.cash);
 }
 
 // ---------------- formatting ----------------
@@ -712,21 +807,37 @@ function sellAvailability(p) {
 }
 
 function renderAccount() {
+  const cashOk = !saveStatus.unreadable && typeof state.cash === 'number' && Number.isFinite(state.cash);
   const openValue = accountEquity() - state.cash;
-  document.getElementById('stat-cash').textContent = fmtUsd(state.cash);
-  document.getElementById('stat-equity').textContent = fmtUsd(state.cash + openValue);
+  document.getElementById('stat-cash').textContent = cashText();
+  document.getElementById('stat-equity').textContent = cashOk ? fmtUsd(state.cash + openValue) : cashText();
   const r = document.getElementById('stat-realized');
-  r.textContent = fmtUsd(state.realized);
+  r.textContent = saveStatus.unreadable ? 'Saved account cannot be read.' : fmtUsd(state.realized);
   r.className = state.realized > 0 ? 'pos' : state.realized < 0 ? 'neg' : 'muted';
   document.getElementById('stat-flags').textContent =
     state.log.reduce((n, e) => n + (e.flags ? e.flags.length : 0), 0);
   const statNote = document.getElementById('stat-note');
   if (statNote) {
     const unpriced = state.positions.filter((p) => positionValue(p).missing).length;
-    statNote.textContent = unpriced
-      ? `Equity includes ${unpriced} position${unpriced === 1 ? '' : 's'} at cost — price unknown.`
-      : '';
+    const parts = [];
+    if (unpriced) parts.push(`Equity includes ${unpriced} position${unpriced === 1 ? '' : 's'} at cost — price unknown.`);
+    if (saveStatus.damaged) parts.push(damagedSaveNote());
+    statNote.textContent = parts.join(' ');
   }
+}
+
+// One sentence about a damaged save, for the account bar.
+function damagedSaveNote() {
+  if (saveStatus.unreadable) return 'The saved paper account in this browser cannot be read. It is left exactly as saved, and buys and sells are paused. Reset paper account starts a fresh $10,000 account.';
+  const bits = [];
+  if (saveStatus.cashUnreadable) bits.push('the saved cash cannot be read');
+  if (saveStatus.shapeBroken) bits.push('the saved positions or decision log is not a list');
+  const np = saveStatus.heldPositions.length;
+  const nl = saveStatus.heldLog.length;
+  if (np) bits.push(`${np} saved position${np === 1 ? '' : 's'} cannot be read (not shown, not counted in equity)`);
+  if (nl) bits.push(`${nl} saved log entr${nl === 1 ? 'y' : 'ies'} cannot be read (not shown, not counted in the habit report)`);
+  const paused = saveTradeBlockReason() ? ' Buys and sells are paused.' : '';
+  return `This saved account was edited or damaged: ${bits.join('; ')}. The saved text is kept as it is.${paused}`;
 }
 
 function renderPositions() {
@@ -1520,13 +1631,16 @@ function updateSizeHint() {
   if (document.getElementById('f-side').value === 'close') { hint.textContent = ''; return; }
   const size = parseFloat(document.getElementById('f-size').value);
   if (!(size > 0)) {
-    hint.textContent = `Paper cash available: ${fmtUsd(state.cash)}. Most planned trades risk a small slice of it.`;
+    hint.textContent = saveTradeBlockReason()
+      ? saveTradeBlockReason()
+      : `Paper cash available: ${fmtUsd(state.cash)}. Most planned trades risk a small slice of it.`;
     return;
   }
   // Same yardstick as the oversized flag: percent of the WHOLE account
   // (cash + open positions), with the line drawn at the same 20%
   // (audit catch, 2026-12-03: the hint used cash and warned at 50%,
   // the flag used equity and fired at 20% — two rulers, one trade).
+  if (saveTradeBlockReason()) { hint.textContent = saveTradeBlockReason(); return; }
   const equity = accountEquity();
   const pct = equity > 0 ? (size / equity) * 100 : 0;
   hint.textContent = size > state.cash
@@ -1685,6 +1799,8 @@ function showLegacyPlan(text) {
 function closePosition(positionId) {
   const p = state.positions.find((x) => x.id === positionId);
   if (!p) return;
+  const saveBlocked = saveTradeBlockReason();
+  if (saveBlocked) { alert(saveBlocked); return; }
   const blocked = sellBlockReason(p);
   if (blocked) { alert(blocked); return; }
   abandonTradeBox();
@@ -1748,6 +1864,9 @@ form.addEventListener('submit', async (ev) => {
 
 async function runConfirm() {
   const session = tradeBoxSession;
+  // A save whose cash or account cannot be read takes no trade (fix 43).
+  const saveBlockedAtStart = saveTradeBlockReason();
+  if (saveBlockedAtStart) { alert(saveBlockedAtStart); return; }
   const side = document.getElementById('f-side').value;
   // The reason is optional: typed text wins, then the selected chip,
   // then an honest empty string. Habits are measured from behavior.
@@ -1795,6 +1914,9 @@ async function runConfirm() {
   if (session !== tradeBoxSession) return;
   const slotAtConfirm = slotReading.slot;
   const slotCached = slotReading.cached;
+  // Checked again after the wait, before cash or positions change.
+  const saveBlocked = saveTradeBlockReason();
+  if (saveBlocked) { alert(saveBlocked); return; }
 
   if (side === 'open') {
     const coinId = boxId;
@@ -1897,7 +2019,7 @@ async function runConfirm() {
   }
 
   state.lastTradeAt = now;
-  save();
+  save('trade');
   modal.classList.add('hidden');
   showModalFlags([]);
   renderAccount(); renderPositions(); renderLog();
@@ -2021,7 +2143,7 @@ for (const [viewId, sort] of [['view-cap', 'cap'], ['view-gainers', 'gainers'], 
 }
 document.getElementById('reset-btn').addEventListener('click', () => {
   if (!confirm('Reset the paper account and clear the decision log?')) return;
-  state = defaultState(); save();
+  state = defaultState(); save('reset');
   renderAccount(); renderPositions(); renderLog();
 });
 
